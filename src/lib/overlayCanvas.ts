@@ -29,15 +29,49 @@ export function isVideoDataUrl(url: string | null | undefined, hint?: OverlayMed
   return url.startsWith('data:video/') || /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url);
 }
 
+const failedImages = new Map<string, number>();
+
+function ensureHiddenVideoHost(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  let host = document.getElementById('megcam-overlay-video-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'megcam-overlay-video-host';
+    host.style.position = 'fixed';
+    host.style.left = '0';
+    host.style.top = '0';
+    host.style.width = '1px';
+    host.style.height = '1px';
+    host.style.opacity = '0';
+    host.style.pointerEvents = 'none';
+    host.style.overflow = 'hidden';
+    host.style.zIndex = '-1';
+    document.body.appendChild(host);
+  }
+  return host;
+}
+
 function getCachedImage(src: string | null | undefined): HTMLImageElement | null {
   if (!src) return null;
   const cached = imageCache.get(src);
-  if (cached) return cached.complete && cached.naturalWidth > 0 ? cached : null;
+  if (cached) {
+    return cached.complete && cached.naturalWidth > 0 ? cached : null;
+  }
+  const lastFail = failedImages.get(src);
+  if (lastFail && Date.now() - lastFail < 3000) return null;
+
   const img = new Image();
-  img.crossOrigin = 'anonymous';
+  if (/^https?:\/\//i.test(src)) {
+    img.crossOrigin = 'anonymous';
+  }
+  img.decoding = 'sync';
+  img.onerror = () => {
+    imageCache.delete(src);
+    failedImages.set(src, Date.now());
+  };
   img.src = src;
   imageCache.set(src, img);
-  return null;
+  return img.complete && img.naturalWidth > 0 ? img : null;
 }
 
 function getCachedVideo(src: string | null | undefined): HTMLVideoElement | null {
@@ -45,11 +79,18 @@ function getCachedVideo(src: string | null | undefined): HTMLVideoElement | null
   let vid = videoCache.get(src);
   if (!vid) {
     vid = document.createElement('video');
-    vid.src = src;
+    if (/^https?:\/\//i.test(src)) {
+      vid.crossOrigin = 'anonymous';
+    }
+    vid.preload = 'auto';
     vid.loop = true;
     vid.muted = true;
     vid.playsInline = true;
-    vid.crossOrigin = 'anonymous';
+    vid.setAttribute('playsinline', '');
+    vid.setAttribute('muted', '');
+    vid.src = src;
+    const host = ensureHiddenVideoHost();
+    if (host) host.appendChild(vid);
     vid.play().catch(() => {});
     videoCache.set(src, vid);
   } else if (vid.paused) {
@@ -67,6 +108,23 @@ function getOverlayDrawable(
     return getCachedVideo(src);
   }
   return getCachedImage(src);
+}
+
+function fitFontSize(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  initialPx: number,
+  minPx: number,
+  fontFamily: string
+): number {
+  let size = initialPx;
+  while (size > minPx) {
+    ctx.font = `700 ${Math.round(size)}px ${fontFamily}`;
+    if (ctx.measureText(text).width <= maxWidth) return Math.round(size);
+    size -= 1;
+  }
+  return Math.round(minPx);
 }
 
 function drawRoundedRect(
@@ -139,6 +197,8 @@ export function drawBroadcastFrame(
   goalFlash?: GoalFlashState
 ) {
   ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, width, height);
 
@@ -222,6 +282,10 @@ export function drawBroadcastFrame(
   drawScoreboardOverlay(ctx, width, height, config, state);
   drawSponsorBug(ctx, width, height, config, sponsorIndex);
 
+  if (config.bannerTextEnabled && config.bannerText && config.bannerText.trim().length > 0) {
+    drawInfoTextBanner(ctx, width, height, config.bannerText.trim());
+  }
+
   if (goalFlash && goalFlash.active) {
     drawGoalBanner(ctx, width, height, goalFlash);
   }
@@ -231,6 +295,38 @@ export function drawBroadcastFrame(
     drawReplayWipeAnimation(ctx, width, height, config, replay);
   }
 
+  ctx.restore();
+}
+
+function drawInfoTextBanner(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  text: string
+) {
+  const s = width / 1280;
+  const h = 44 * s;
+  const x = 32 * s;
+  const y = height - h - 22 * s;
+  const maxW = width - 64 * s;
+
+  ctx.save();
+  drawRoundedRect(ctx, x, y, maxW, h, 8 * s);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 215, 56, 0.55)';
+  ctx.lineWidth = 1.5 * s;
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFD738';
+  ctx.fillRect(x, y + 6 * s, 6 * s, h - 12 * s);
+
+  const fontSize = fitFontSize(ctx, text.toUpperCase(), maxW - 36 * s, 23 * s, 14 * s, '"Plus Jakarta Sans", sans-serif');
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillText(text.toUpperCase(), x + 18 * s, y + h / 2 + 1 * s);
   ctx.restore();
 }
 
@@ -415,9 +511,9 @@ function drawFootballTvScorebug(
   state: ScoreState
 ) {
   const s = width / 1280;
-  const x = 32 * s;
-  const y = 26 * s;
-  const h = 56 * s;
+  const x = 28 * s;
+  const y = 24 * s;
+  const h = 68 * s;
   const sport = getSportById(config.sportId);
 
   const halfText =
@@ -432,26 +528,31 @@ function drawFootballTvScorebug(
   const homeScore = formatScoreDisplay(config.sportId, state, true);
   const awayScore = formatScoreDisplay(config.sportId, state, false);
   const clockText = formatTimer(state.timerSeconds);
-  const hasAdded = state.addedTimeMinutes > 0 && config.sportId === 'futbol';
+  const showAdded =
+    state.addedTimeMinutes > 0 &&
+    (config.sportId === 'futbol' || config.sportId === 'futsal' || config.sportId === 'handball' || config.sportId === 'rugby');
 
-  const clockW = (hasAdded ? 128 : 94) * s;
-  const halfW = 46 * s;
-  const teamW = 132 * s;
-  const scoreW = 94 * s;
+  const homeLabel = (config.home.shortName || config.home.name.slice(0, 4)).trim().slice(0, 8).toUpperCase();
+  const awayLabel = (config.away.shortName || config.away.name.slice(0, 4)).trim().slice(0, 8).toUpperCase();
+
+  const halfW = 54 * s;
+  const clockW = (showAdded ? 160 : 108) * s;
+  const crestBox = 48 * s;
+  const teamW = 190 * s;
+  const scoreW = (sport.usesWickets ? 136 : 114) * s;
   const totalW = halfW + clockW + teamW + scoreW + teamW;
 
   ctx.save();
-  // Contenedor principal estilo transmisión TV europea
-  drawRoundedRect(ctx, x, y, totalW, h, 8 * s);
-  ctx.fillStyle = 'rgba(10, 12, 16, 0.94)';
+  // Contenedor principal estilo transmisión TV europea en alta nitidez
+  drawRoundedRect(ctx, x, y, totalW, h, 10 * s);
+  ctx.fillStyle = 'rgba(10, 12, 16, 0.96)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-  ctx.lineWidth = 1.5 * s;
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 2 * s;
   ctx.stroke();
 
-  // Clip interno para las franjas de color de equipos y reloj
   ctx.save();
-  drawRoundedRect(ctx, x, y, totalW, h, 8 * s);
+  drawRoundedRect(ctx, x, y, totalW, h, 10 * s);
   ctx.clip();
 
   // Bloque período (1T / 2T)
@@ -460,62 +561,77 @@ function drawFootballTvScorebug(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#000000';
-  ctx.font = `700 ${Math.round(21 * s)}px "Barlow Condensed", sans-serif`;
+  ctx.font = `700 ${Math.round(26 * s)}px "Barlow Condensed", sans-serif`;
   ctx.fillText(halfText, x + halfW / 2, y + h / 2 + 1 * s);
 
-  // Bloque reloj monoespaciado (+ adición)
+  // Bloque reloj monoespaciado (+ minutos extra destacados)
   const clkX = x + halfW;
   ctx.fillStyle = '#171A21';
   ctx.fillRect(clkX, y, clockW, h);
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 ${Math.round(22 * s)}px "JetBrains Mono", monospace`;
-  ctx.fillText(clockText, clkX + (hasAdded ? clockW * 0.38 : clockW / 2), y + h / 2 + 1 * s);
-  if (hasAdded) {
+  ctx.font = `700 ${Math.round(25 * s)}px "JetBrains Mono", monospace`;
+  ctx.fillText(clockText, clkX + (showAdded ? 54 * s : clockW / 2), y + h / 2 + 1 * s);
+  if (showAdded) {
     ctx.fillStyle = '#6AAC6F';
-    ctx.font = `700 ${Math.round(18 * s)}px "JetBrains Mono", monospace`;
-    ctx.fillText(`+${state.addedTimeMinutes}'`, clkX + clockW * 0.8, y + h / 2 + 1 * s);
+    drawRoundedRect(ctx, clkX + 102 * s, y + 14 * s, 50 * s, h - 28 * s, 6 * s);
+    ctx.fill();
+    ctx.fillStyle = '#000000';
+    ctx.font = `700 ${Math.round(20 * s)}px "JetBrains Mono", monospace`;
+    ctx.fillText(`+${state.addedTimeMinutes}'`, clkX + 127 * s, y + h / 2 + 1 * s);
   }
 
-  // Bloque Local (Escudo + Sigla + Franja inferior de color de camiseta)
+  // Bloque Local (Escudo grande nítido + Nombre auto-ajustable + Franja color)
   const homeX = clkX + clockW;
   ctx.fillStyle = '#0C0D10';
   ctx.fillRect(homeX, y, teamW, h);
   ctx.fillStyle = config.home.color;
-  ctx.fillRect(homeX, y + h - 6 * s, teamW, 6 * s);
+  ctx.fillRect(homeX, y + h - 7 * s, teamW, 7 * s);
 
   const homeCrest = getOverlayDrawable(config.home.crestDataUrl, config.home.crestMediaType);
   if (homeCrest) {
-    drawContainedSource(ctx, homeCrest, homeX + 10 * s, y + 8 * s, 34 * s, h - 20 * s);
+    drawRoundedRect(ctx, homeX + 10 * s, y + 8 * s, crestBox, crestBox - 4 * s, 8 * s);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fill();
+    drawContainedSource(ctx, homeCrest, homeX + 13 * s, y + 11 * s, crestBox - 6 * s, crestBox - 10 * s);
   }
+  const homeMaxTxtW = teamW - (homeCrest ? crestBox + 28 * s : 24 * s);
+  const homeFontPx = fitFontSize(ctx, homeLabel, homeMaxTxtW, 31 * s, 18 * s, '"Barlow Condensed", sans-serif');
   ctx.textAlign = 'right';
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 ${Math.round(27 * s)}px "Barlow Condensed", sans-serif`;
-  ctx.fillText(config.home.shortName.slice(0, 4).toUpperCase(), homeX + teamW - 14 * s, y + h / 2);
+  ctx.font = `700 ${homeFontPx}px "Barlow Condensed", sans-serif`;
+  ctx.fillText(homeLabel, homeX + teamW - 14 * s, y + h / 2 - 2 * s);
 
-  // Bloque Central de Goles / Puntaje (estilo TV alto contraste)
+  // Bloque Central de Goles / Puntaje alto contraste
   const scX = homeX + teamW;
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(scX, y, scoreW, h);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#000000';
-  ctx.font = `700 ${Math.round(sport.usesWickets ? 24 * s : 31 * s)}px "JetBrains Mono", monospace`;
-  ctx.fillText(`${homeScore}-${awayScore}`, scX + scoreW / 2, y + h / 2 + 1 * s);
+  const scoreTxt = `${homeScore}-${awayScore}`;
+  const scoreFontPx = fitFontSize(ctx, scoreTxt, scoreW - 16 * s, 36 * s, 22 * s, '"JetBrains Mono", monospace');
+  ctx.font = `700 ${scoreFontPx}px "JetBrains Mono", monospace`;
+  ctx.fillText(scoreTxt, scX + scoreW / 2, y + h / 2 + 1 * s);
 
-  // Bloque Visitante (Sigla + Escudo + Franja inferior de color)
+  // Bloque Visitante (Nombre + Escudo grande nítido + Franja color)
   const awayX = scX + scoreW;
   ctx.fillStyle = '#0C0D10';
   ctx.fillRect(awayX, y, teamW, h);
   ctx.fillStyle = config.away.color;
-  ctx.fillRect(awayX, y + h - 6 * s, teamW, 6 * s);
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 ${Math.round(27 * s)}px "Barlow Condensed", sans-serif`;
-  ctx.fillText(config.away.shortName.slice(0, 4).toUpperCase(), awayX + 14 * s, y + h / 2);
+  ctx.fillRect(awayX, y + h - 7 * s, teamW, 7 * s);
 
   const awayCrest = getOverlayDrawable(config.away.crestDataUrl, config.away.crestMediaType);
+  const awayMaxTxtW = teamW - (awayCrest ? crestBox + 28 * s : 24 * s);
+  const awayFontPx = fitFontSize(ctx, awayLabel, awayMaxTxtW, 31 * s, 18 * s, '"Barlow Condensed", sans-serif');
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 ${awayFontPx}px "Barlow Condensed", sans-serif`;
+  ctx.fillText(awayLabel, awayX + 14 * s, y + h / 2 - 2 * s);
+
   if (awayCrest) {
-    drawContainedSource(ctx, awayCrest, awayX + teamW - 44 * s, y + 8 * s, 34 * s, h - 20 * s);
+    drawRoundedRect(ctx, awayX + teamW - crestBox - 10 * s, y + 8 * s, crestBox, crestBox - 4 * s, 8 * s);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fill();
+    drawContainedSource(ctx, awayCrest, awayX + teamW - crestBox - 7 * s, y + 11 * s, crestBox - 6 * s, crestBox - 10 * s);
   }
 
   ctx.restore();
@@ -982,16 +1098,16 @@ function drawSponsorBug(
   const drawable = getOverlayDrawable(sponsor.dataUrl, sponsor.mediaType);
   if (!drawable) return;
   const s = width / 1280;
-  const boxW = 160 * s;
-  const boxH = 84 * s;
+  const boxW = 196 * s;
+  const boxH = 98 * s;
   const x = width - boxW - 24 * s;
   const y = 24 * s;
   ctx.save();
   drawRoundedRect(ctx, x, y, boxW, boxH, 10 * s);
   ctx.fillStyle = 'rgba(0,0,0,0.82)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-  ctx.lineWidth = 1 * s;
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5 * s;
   ctx.stroke();
   drawContainedSource(ctx, drawable, x + 8 * s, y + 8 * s, boxW - 16 * s, boxH - 16 * s);
   ctx.restore();

@@ -84,7 +84,9 @@ data class MatchConfig(
         PauseScreenConfig(2, "ENTRETIEMPO", "Pausa del partido", isAdBreak = true),
         PauseScreenConfig(3, "INICIO PRÓXIMO", "Preparando la transmisión", isAdBreak = false),
         PauseScreenConfig(4, "FINAL DEL PARTIDO", "Gracias por acompañarnos", isAdBreak = false)
-    )
+    ),
+    val bannerTextEnabled: Boolean = false,
+    val bannerText: String = ""
 )
 
 @Serializable

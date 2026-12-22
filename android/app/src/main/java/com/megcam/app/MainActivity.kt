@@ -101,6 +101,19 @@ private fun isVideoUri(context: Context, uri: Uri): Boolean {
     return lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov")
 }
 
+private fun copyUriToInternalMedia(context: Context, uri: Uri, isVideo: Boolean): String {
+    persistReadUri(context, uri)
+    val ext = if (isVideo) "mp4" else "png"
+    return runCatching {
+        val dir = File(context.filesDir, "media").apply { mkdirs() }
+        val dst = File(dir, "meg_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.$ext")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            dst.outputStream().use { output -> input.copyTo(output) }
+        }
+        if (dst.exists() && dst.length() > 0L) dst.absolutePath else uri.toString()
+    }.getOrDefault(uri.toString())
+}
+
 private fun shortUriLabel(uriString: String?, isVideo: Boolean = false): String {
     if (uriString.isNullOrBlank()) return "Sin archivo"
     val label = uriString.substringAfterLast('/').substringAfterLast("%2F").take(18)
@@ -353,20 +366,19 @@ private fun WizardScreen(
 
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        persistReadUri(context, uri)
-        val uriStr = uri.toString()
         val videoFlag = isVideoUri(context, uri)
+        val localPath = copyUriToInternalMedia(context, uri, videoFlag)
         when (val target = pendingTarget) {
-            "home_crest" -> onConfigChange(config.copy(home = config.home.copy(crestUri = uriStr)))
-            "away_crest" -> onConfigChange(config.copy(away = config.away.copy(crestUri = uriStr)))
+            "home_crest" -> onConfigChange(config.copy(home = config.home.copy(crestUri = localPath)))
+            "away_crest" -> onConfigChange(config.copy(away = config.away.copy(crestUri = localPath)))
             "sponsor" -> if (config.sponsorUris.size < 6) {
-                onConfigChange(config.copy(sponsorUris = config.sponsorUris + uriStr))
+                onConfigChange(config.copy(sponsorUris = config.sponsorUris + localPath))
             }
             else -> if (target != null && target.startsWith("pause_")) {
                 val id = target.removePrefix("pause_").toIntOrNull()
                 if (id != null) {
                     val updated = config.pauseScreens.map { p ->
-                        if (p.id == id) p.copy(imageUri = uriStr, isVideo = videoFlag) else p
+                        if (p.id == id) p.copy(imageUri = localPath, isVideo = videoFlag) else p
                     }
                     onConfigChange(config.copy(pauseScreens = updated))
                 }
@@ -899,13 +911,21 @@ private fun BroadcastScreen(
         val slotId = pendingPauseUploadId
         pendingPauseUploadId = null
         if (uri == null || slotId == null) return@rememberLauncherForActivityResult
-        persistReadUri(context, uri)
         val videoFlag = isVideoUri(context, uri)
+        val localPath = copyUriToInternalMedia(context, uri, videoFlag)
         val updated = latestConfig.pauseScreens.map { p ->
-            if (p.id == slotId) p.copy(imageUri = uri.toString(), isVideo = videoFlag) else p
+            if (p.id == slotId) p.copy(imageUri = localPath, isVideo = videoFlag) else p
         }
         onConfigChange(latestConfig.copy(pauseScreens = updated))
-        noticeText = "Superposición actualizada en pausa $slotId"
+        noticeText = "${if (videoFlag) "Video" else "Imagen"} cargada en pausa $slotId"
+    }
+
+    val sponsorMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null || latestConfig.sponsorUris.size >= 6) return@rememberLauncherForActivityResult
+        val videoFlag = isVideoUri(context, uri)
+        val localPath = copyUriToInternalMedia(context, uri, videoFlag)
+        onConfigChange(latestConfig.copy(sponsorUris = latestConfig.sponsorUris + localPath))
+        noticeText = "Patrocinador agregado (${latestConfig.sponsorUris.size + 1}/6)"
     }
 
     val remoteServer = remember {
@@ -1065,18 +1085,18 @@ private fun BroadcastScreen(
         }
 
         if (controlsVisible) {
-            // Barra superior
+            // Barra superior: Volver | Estado / Remoto | Botón tres puntos (⋯)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.78f))
+                    .background(Color.Black.copy(alpha = 0.72f))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = onExit, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text("Salir", color = MegWhite, fontSize = 13.sp)
+                        Text("< VOLVER", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Text(
                         "${status.label}${statusDetail?.let { " · $it" } ?: ""} · Remoto ${remoteServer.accessCode}",
@@ -1085,10 +1105,10 @@ private fun BroadcastScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (activePause != null) {
                         Text(
-                            if (activePause.isAdBreak) "TANDA ACTIVA" else "PAUSA",
+                            if (activePause.isAdBreak) "TANDA ACTIVA · MIC OFF" else "PAUSA ${activePause.id}",
                             color = MegRed,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -1100,8 +1120,18 @@ private fun BroadcastScreen(
                     IconButton(onClick = { controlsVisible = false }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.VisibilityOff, contentDescription = "Ocultar controles", tint = MegMuted, modifier = Modifier.size(18.dp))
                     }
+                    // Botón de TRES PUNTOS (⋯): Estilo, Pantalla de descanso/tanda con imagen o video, Texto en vivo y Patrocinadores
+                    IconButton(
+                        onClick = { showPauseDialog = true },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(MegElevated, RoundedCornerShape(8.dp))
+                            .border(1.dp, MegYellow, RoundedCornerShape(8.dp))
+                    ) {
+                        Icon(Icons.Default.MoreHoriz, contentDescription = "Opciones", tint = MegYellow, modifier = Modifier.size(20.dp))
+                    }
                     if (batteryPct >= 0) {
-                        Text("$batteryPct%", color = MegWhite, fontSize = 12.sp)
+                        Text("$batteryPct%", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1404,19 +1434,86 @@ private fun BroadcastScreen(
         AlertDialog(
             onDismissRequest = { showPauseDialog = false },
             containerColor = MegSurface,
-            title = { Text("Pausas y tandas publicitarias", color = MegWhite, fontWeight = FontWeight.Bold) },
+            title = { Text("Opciones en vivo (⋯)", color = MegYellow, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            applyPauseSelection(null)
-                            showPauseDialog = false
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = MegGreen, contentColor = MegBlack)
-                    ) { Text("VOLVER EN VIVO (quitar pausa)", fontWeight = FontWeight.Bold) }
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Text("ESTILO DE MARCADOR", color = MegWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ScoreboardStyle.entries.forEach { st ->
+                                FilterChip(
+                                    selected = config.scoreboardStyle == st,
+                                    onClick = { onConfigChange(config.copy(scoreboardStyle = st)) },
+                                    label = { Text(st.displayName, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
 
-                    config.pauseScreens.forEach { pause ->
+                    item {
+                        HorizontalDivider(color = MegBorder)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("TEXTO / BANNER EN VIVO", color = MegWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Se muestra en la parte inferior del video", color = MegMuted, fontSize = 10.sp)
+                            }
+                            Switch(
+                                checked = config.bannerTextEnabled,
+                                onCheckedChange = { onConfigChange(config.copy(bannerTextEnabled = it)) }
+                            )
+                        }
+                        OutlinedTextField(
+                            value = config.bannerText,
+                            onValueChange = { onConfigChange(config.copy(bannerText = it)) },
+                            placeholder = { Text("Ej: ¡Dejá tu like y suscribite!") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    item {
+                        HorizontalDivider(color = MegBorder)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("PATROCINADORES (${config.sponsorUris.size}/6)", color = MegWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            OutlinedButton(
+                                onClick = { sponsorMediaPicker.launch(arrayOf("image/*", "video/*")) },
+                                enabled = config.sponsorUris.size < 6,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) { Text("Añadir PNG/JPG/Video", color = MegBlue, fontSize = 11.sp) }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = MegBorder)
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = {
+                                applyPauseSelection(null)
+                                showPauseDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = MegGreen, contentColor = MegBlack)
+                        ) { Text("VOLVER EN VIVO (quitar tanda)", fontWeight = FontWeight.Bold) }
+                    }
+
+                    items(config.pauseScreens, key = { it.id }) { pause ->
                         val isActive = scoreState.activePauseScreenId == pause.id
                         Column(
                             modifier = Modifier
@@ -1460,7 +1557,7 @@ private fun BroadcastScreen(
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                     modifier = Modifier.height(30.dp)
-                                ) { Text("Subir PNG/JPG/Video", color = MegBlue, fontSize = 11.sp) }
+                                ) { Text("Añadir imagen / video", color = MegBlue, fontSize = 11.sp) }
                                 if (pause.imageUri != null) {
                                     OutlinedButton(
                                         onClick = {

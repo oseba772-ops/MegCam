@@ -84,6 +84,8 @@ export interface MatchConfig {
   sponsors: SponsorLogo[];
   pauseScreens: PauseScreenConfig[];
   customLogoDataUrl: string | null;
+  bannerTextEnabled?: boolean;
+  bannerText?: string;
 }
 
 export interface ScoreState {
@@ -187,4 +189,6 @@ export const DEFAULT_MATCH_CONFIG: MatchConfig = {
     { id: 4, title: 'FINAL DEL PARTIDO', subtitle: 'Gracias por acompañarnos', imageDataUrl: null, mediaType: 'image', isAdBreak: false },
   ],
   customLogoDataUrl: null,
+  bannerTextEnabled: false,
+  bannerText: '',
 };

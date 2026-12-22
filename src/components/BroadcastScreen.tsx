@@ -2,25 +2,38 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Battery,
   Camera,
-  Eye,
-  EyeOff,
+  ChevronLeft,
+  ImagePlus,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
+  MoreHorizontal,
   Pause,
+  Pencil,
   Play,
   Repeat,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
-  Smartphone,
   Square,
   SwitchCamera,
+  Trash2,
+  Type,
   Upload,
-  Video,
   Wifi,
   WifiOff,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
-import { MatchConfig, MEGCAM_ARENA_BACKDROP, RecordedItem, ScoreState } from '../types/megcam';
+import {
+  MatchConfig,
+  MEGCAM_ARENA_BACKDROP,
+  RecordedItem,
+  SCOREBOARD_STYLES,
+  ScoreState,
+} from '../types/megcam';
 import {
   applySportScore,
   createInitialScoreState,
@@ -46,17 +59,36 @@ interface BroadcastScreenProps {
   onExit: () => void;
 }
 
-interface TimedChunk {
-  blob: Blob;
-  atMs: number;
+const MEDIA_ACCEPT = 'image/png,image/jpeg,image/webp,video/mp4,video/webm,image/*,video/*';
+
+interface RollingSlot {
+  recorder: MediaRecorder;
+  chunks: Blob[];
+  startedAt: number;
 }
 
-const MEDIA_ACCEPT = 'image/png,image/jpeg,image/webp,video/mp4,video/webm,image/*,video/*';
+function formatHms(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }: BroadcastScreenProps) {
   const sport = getSportById(config.sportId);
   const [score, setScore] = useState<ScoreState>(() => createInitialScoreState(config.sportId));
-  const [controlsVisible, setControlsVisible] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showMenuDrawer, setShowMenuDrawer] = useState(false);
+  const [showTimerModal, setShowTimerModal] = useState(false);
+  const [showTeamEdit, setShowTeamEdit] = useState<'home' | 'away' | null>(null);
+  const [teamNameDraft, setTeamNameDraft] = useState('');
+  const [teamShortDraft, setTeamShortDraft] = useState('');
+  const [timerDraftMin, setTimerDraftMin] = useState('00');
+  const [timerDraftSec, setTimerDraftSec] = useState('00');
+  const [showRemoteModal, setShowRemoteModal] = useState(false);
+  const [remoteEnabled, setRemoteEnabled] = useState(false);
+  const [remoteCode, setRemoteCode] = useState<string | null>(null);
   const [micMuted, setMicMuted] = useState(false);
   const [micAutoMutedByAd, setMicAutoMutedByAd] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -65,17 +97,11 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [recordElapsedSec, setRecordElapsedSec] = useState(0);
+  const [bufferReadySec, setBufferReadySec] = useState(0);
   const [sponsorIndex, setSponsorIndex] = useState(0);
   const [batteryLevel, setBatteryLevel] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [toast, setToast] = useState<string | null>(null);
-  const [showPausePicker, setShowPausePicker] = useState(false);
-  const [showSportExtras, setShowSportExtras] = useState(false);
-  const [showTimerModal, setShowTimerModal] = useState(false);
-  const [timerDraftMin, setTimerDraftMin] = useState('00');
-  const [timerDraftSec, setTimerDraftSec] = useState('00');
-  const [showRemoteModal, setShowRemoteModal] = useState(false);
-  const [remoteCode, setRemoteCode] = useState<string | null>(null);
   const [replayDuration, setReplayDuration] = useState<5 | 10 | 15>(
     config.highlightSeconds === 20 ? 15 : config.highlightSeconds
   );
@@ -86,11 +112,13 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
   const replayVideoElRef = useRef<HTMLVideoElement | null>(null);
   const backdropRef = useRef<HTMLImageElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const fullChunksRef = useRef<Blob[]>([]);
-  const initChunkRef = useRef<Blob | null>(null);
-  const rollingChunksRef = useRef<TimedChunk[]>([]);
-  const recordStartRef = useRef<number>(0);
+  const mainRecorderRef = useRef<MediaRecorder | null>(null);
+  const mainChunksRef = useRef<Blob[]>([]);
+  const mainRecordStartRef = useRef<number>(0);
+
+  // Buffer continuo de dos ranuras superpuestas para repeticiones 100% reproducibles
+  const rollingSlotsRef = useRef<RollingSlot[]>([]);
+  const lastCompletedClipRef = useRef<{ blob: Blob; durationSec: number } | null>(null);
   const mimeRef = useRef<string>('video/webm');
   const lastRemoteCmdIdRef = useRef<string | null>(null);
   const prevMicBeforeAdRef = useRef<boolean | null>(null);
@@ -116,14 +144,14 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     }, 3200);
   }, []);
 
-  // Imagen de respaldo cuando no hay cámara disponible
+  // Imagen de respaldo
   useEffect(() => {
     const img = new Image();
     img.src = MEGCAM_ARENA_BACKDROP;
     img.onload = () => { backdropRef.current = img; };
   }, []);
 
-  // Red y batería reales
+  // Batería y red reales
   useEffect(() => {
     const onOnline = () => { setIsOnline(true); showNotice('Conexión recuperada.'); };
     const onOffline = () => { setIsOnline(false); showNotice('Sin internet: la grabación local continúa.'); };
@@ -154,7 +182,7 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     return () => window.clearInterval(id);
   }, [config.sponsors.length]);
 
-  // Reloj del partido (+ shot clock en básquet)
+  // Cronómetro del partido (+ reloj 24s básquet)
   useEffect(() => {
     if (!score.timerRunning) return;
     const id = window.setInterval(() => {
@@ -173,18 +201,19 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     return () => window.clearInterval(id);
   }, [score.timerRunning, sport.isCountDown, sport.usesShotClock]);
 
+  // Contador de grabación
   useEffect(() => {
     if (!isRecording) {
       setRecordElapsedSec(0);
       return;
     }
     const id = window.setInterval(() => {
-      setRecordElapsedSec(Math.floor((Date.now() - recordStartRef.current) / 1000));
+      setRecordElapsedSec(Math.floor((Date.now() - mainRecordStartRef.current) / 1000));
     }, 500);
     return () => window.clearInterval(id);
   }, [isRecording]);
 
-  // Activar cámara real (con fallback sin bloqueo)
+  // Activar cámara real
   const startCamera = useCallback(async (mode: 'environment' | 'user' = facingMode) => {
     setCameraError(null);
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -204,7 +233,6 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
       setCameraActive(true);
     } catch {
       try {
-        // Reintento solo video si falló micrófono
         const videoOnly = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: mode } }, audio: false });
         mediaStreamRef.current = videoOnly;
         const vid = videoElRef.current;
@@ -216,7 +244,7 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         setCameraError('Cámara activa sin micrófono.');
       } catch {
         setCameraActive(false);
-        setCameraError('Sin acceso a cámara: usando fondo de estadio para probar marcador, pausas y repeticiones.');
+        setCameraError('Sin cámara: usando fondo de estadio para probar marcador, pausas y repeticiones.');
       }
     }
   }, [facingMode]);
@@ -225,73 +253,27 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     startCamera(facingMode);
     return () => {
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
+      if (mainRecorderRef.current && mainRecorderRef.current.state !== 'inactive') {
+        mainRecorderRef.current.stop();
       }
-      if (replayUrlRef.current) {
-        URL.revokeObjectURL(replayUrlRef.current);
-      }
+      rollingSlotsRef.current.forEach((slot) => {
+        if (slot.recorder.state !== 'inactive') {
+          try { slot.recorder.stop(); } catch { /* noop */ }
+        }
+      });
+      if (replayUrlRef.current) URL.revokeObjectURL(replayUrlRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Aplicar silencio real de micrófono
+  // Aplicar silencio real al micrófono
   useEffect(() => {
     mediaStreamRef.current?.getAudioTracks().forEach((track) => {
       track.enabled = !micMuted;
     });
   }, [micMuted]);
 
-  // Auto-silenciar micrófono al activar una tanda publicitaria / pausa configurada
-  const selectPauseScreen = useCallback(
-    (pauseId: number | null) => {
-      setScore((prev) => ({ ...prev, activePauseId: pauseId }));
-      if (!config.muteMicOnAdBreak) return;
-
-      if (pauseId !== null) {
-        const ps = config.pauseScreens.find((p) => p.id === pauseId);
-        if (ps?.isAdBreak ?? true) {
-          if (prevMicBeforeAdRef.current === null) {
-            prevMicBeforeAdRef.current = micMuted;
-          }
-          setMicMuted(true);
-          setMicAutoMutedByAd(true);
-          showNotice('Tanda activa · Micrófono silenciado automáticamente.');
-        }
-      } else {
-        if (prevMicBeforeAdRef.current !== null) {
-          setMicMuted(prevMicBeforeAdRef.current);
-          prevMicBeforeAdRef.current = null;
-        }
-        setMicAutoMutedByAd(false);
-        showNotice('En vivo · Micrófono restaurado.');
-      }
-    },
-    [config.muteMicOnAdBreak, config.pauseScreens, micMuted, showNotice]
-  );
-
-  // Actualizar puntaje con banner flash televisivo (ej: ¡GOL!)
-  const handleScoreAction = useCallback(
-    (isHome: boolean, delta: number, isWicket = false) => {
-      setScore((prev) => applySportScore(configRef.current.sportId, prev, isHome, delta, isWicket));
-      if (delta > 0 && !isWicket) {
-        const team = isHome ? configRef.current.home : configRef.current.away;
-        const label =
-          configRef.current.sportId === 'futbol' || configRef.current.sportId === 'futsal' || configRef.current.sportId === 'handball' || configRef.current.sportId === 'hockey'
-            ? '¡GOL!'
-            : configRef.current.sportId === 'rugby' && delta === 5
-            ? '¡TRY!'
-            : configRef.current.sportId === 'futbol_americano' && delta === 6
-            ? '¡TOUCHDOWN!'
-            : `+${delta}`;
-        goalFlashRef.current = { active: true, teamName: team.name, color: team.color, label, progress: 0 };
-        goalFlashStartRef.current = performance.now();
-      }
-    },
-    []
-  );
-
-  // Bucle de composición a 30fps
+  // Bucle de renderizado del canvas a 30fps (siempre activo con marcador TV, escudos, banners y tandas)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -303,11 +285,8 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
       const now = performance.now();
       if (goalFlashRef.current.active) {
         const elapsed = (now - goalFlashStartRef.current) / 2600;
-        if (elapsed >= 1) {
-          goalFlashRef.current.active = false;
-        } else {
-          goalFlashRef.current.progress = elapsed;
-        }
+        if (elapsed >= 1) goalFlashRef.current.active = false;
+        else goalFlashRef.current.progress = elapsed;
       }
 
       const vid = videoElRef.current;
@@ -330,7 +309,123 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     return () => cancelAnimationFrame(rafId);
   }, [cameraActive]);
 
-  // Subir imagen PNG/JPG o Video a una pausa desde la misma pantalla de transmisión
+  // Buffer circular automático de repeticiones (siempre grabando los últimos ~20s con cabecera WebM válida)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof MediaRecorder === 'undefined') return;
+
+    const preferredTypes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+    const chosenMime = preferredTypes.find((m) => MediaRecorder.isTypeSupported(m)) ?? 'video/webm';
+    mimeRef.current = chosenMime;
+
+    let cancelled = false;
+    const spawnSlot = () => {
+      if (cancelled) return;
+      try {
+        const canvasStream = canvas.captureStream(30);
+        const audioTracks = mediaStreamRef.current?.getAudioTracks() ?? [];
+        const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
+        const recorder = new MediaRecorder(combined, { mimeType: chosenMime, videoBitsPerSecond: 2_600_000 });
+        const slot: RollingSlot = { recorder, chunks: [], startedAt: Date.now() };
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) slot.chunks.push(ev.data);
+        };
+        recorder.onstop = () => {
+          if (slot.chunks.length > 0) {
+            const blob = new Blob(slot.chunks, { type: chosenMime });
+            const dur = Math.max(1, (Date.now() - slot.startedAt) / 1000);
+            lastCompletedClipRef.current = { blob, durationSec: dur };
+          }
+          rollingSlotsRef.current = rollingSlotsRef.current.filter((s) => s !== slot);
+        };
+        recorder.start(500);
+        rollingSlotsRef.current.push(slot);
+
+        // Mantener hasta 2 ranuras superpuestas; la más vieja se cierra a los 22s
+        window.setTimeout(() => {
+          if (slot.recorder.state !== 'inactive') {
+            try { slot.recorder.stop(); } catch { /* noop */ }
+          }
+        }, 22000);
+      } catch {
+        // Algunos navegadores bloquean captureStream antes de interacción
+      }
+    };
+
+    // Iniciar primer slot inmediatamente y rotar uno nuevo cada 10s
+    spawnSlot();
+    const rotId = window.setInterval(spawnSlot, 10000);
+    const uiId = window.setInterval(() => {
+      const oldest = rollingSlotsRef.current[0];
+      const activeDur = oldest ? Math.floor((Date.now() - oldest.startedAt) / 1000) : 0;
+      const doneDur = lastCompletedClipRef.current ? Math.floor(lastCompletedClipRef.current.durationSec) : 0;
+      setBufferReadySec(Math.min(20, Math.max(activeDur, doneDur)));
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(rotId);
+      window.clearInterval(uiId);
+      rollingSlotsRef.current.forEach((s) => {
+        if (s.recorder.state !== 'inactive') {
+          try { s.recorder.stop(); } catch { /* noop */ }
+        }
+      });
+      rollingSlotsRef.current = [];
+    };
+  }, [cameraActive]);
+
+  // Activar/desactivar pantalla de pausa o tanda publicitaria con silencio automático del micrófono
+  const selectPauseScreen = useCallback(
+    (pauseId: number | null) => {
+      setScore((prev) => ({ ...prev, activePauseId: pauseId }));
+      if (!config.muteMicOnAdBreak) return;
+
+      if (pauseId !== null) {
+        const ps = config.pauseScreens.find((p) => p.id === pauseId);
+        if (ps?.isAdBreak ?? true) {
+          if (prevMicBeforeAdRef.current === null) {
+            prevMicBeforeAdRef.current = micMuted;
+          }
+          setMicMuted(true);
+          setMicAutoMutedByAd(true);
+          showNotice('Tanda activa · Micrófono silenciado automáticamente.');
+        } else {
+          showNotice(`Mostrando: ${ps?.title || `Pausa ${pauseId}`}`);
+        }
+      } else {
+        if (prevMicBeforeAdRef.current !== null) {
+          setMicMuted(prevMicBeforeAdRef.current);
+          prevMicBeforeAdRef.current = null;
+        }
+        setMicAutoMutedByAd(false);
+        showNotice('En vivo · Marcador TV y micrófono restaurados.');
+      }
+    },
+    [config.muteMicOnAdBreak, config.pauseScreens, micMuted, showNotice]
+  );
+
+  const handleScoreAction = useCallback((isHome: boolean, delta: number, isWicket = false) => {
+    setScore((prev) => applySportScore(configRef.current.sportId, prev, isHome, delta, isWicket));
+    if (delta > 0 && !isWicket) {
+      const team = isHome ? configRef.current.home : configRef.current.away;
+      const label =
+        configRef.current.sportId === 'futbol' ||
+        configRef.current.sportId === 'futsal' ||
+        configRef.current.sportId === 'handball' ||
+        configRef.current.sportId === 'hockey'
+          ? '¡GOL!'
+          : configRef.current.sportId === 'rugby' && delta === 5
+          ? '¡TRY!'
+          : configRef.current.sportId === 'futbol_americano' && delta === 6
+          ? '¡TOUCHDOWN!'
+          : `+${delta}`;
+      goalFlashRef.current = { active: true, teamName: team.name, color: team.color, label, progress: 0 };
+      goalFlashStartRef.current = performance.now();
+    }
+  }, []);
+
+  // Subidas rápidas desde el menú de tres puntos (PNG, JPG, WebP o Video MP4/WebM)
   async function handleQuickPauseUpload(pauseId: number, file: File | undefined) {
     if (!file) return;
     const dataUrl = await readFileAsDataUrl(file);
@@ -341,12 +436,30 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         p.id === pauseId ? { ...p, imageDataUrl: dataUrl, mediaType } : p
       ),
     });
-    showNotice(`Archivo cargado en Pausa ${pauseId}.`);
+    showNotice(`${mediaType === 'video' ? 'Video' : 'Imagen'} cargada en Pausa ${pauseId}.`);
   }
 
-  // Remoto Wi-Fi real con código de 6 dígitos
+  async function handleQuickSponsorUpload(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    const remaining = 6 - config.sponsors.length;
+    if (remaining <= 0) {
+      showNotice('Ya tenés 6 patrocinadores cargados.');
+      return;
+    }
+    const added = [];
+    for (let i = 0; i < Math.min(remaining, files.length); i++) {
+      const f = files[i];
+      const dataUrl = await readFileAsDataUrl(f);
+      added.push({ id: `${Date.now()}_${i}`, name: f.name, dataUrl, mediaType: detectMediaKind(f) });
+    }
+    onConfigChange({ ...config, sponsors: [...config.sponsors, ...added].slice(0, 6) });
+    showNotice(`Patrocinador agregado (${Math.min(6, config.sponsors.length + added.length)}/6).`);
+  }
+
+  // Sesión remota Wi-Fi
   const ensureRemoteSession = useCallback(async () => {
     if (remoteCode) {
+      setRemoteEnabled(true);
       setShowRemoteModal(true);
       return;
     }
@@ -381,6 +494,7 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
       if (!res.ok) throw new Error('Error');
       const data = (await res.json()) as { code: string };
       setRemoteCode(data.code);
+      setRemoteEnabled(true);
       setShowRemoteModal(true);
     } catch {
       showNotice('No se pudo crear la sesión remota.');
@@ -388,7 +502,7 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
   }, [config, remoteCode, score, showNotice, sport.name]);
 
   useEffect(() => {
-    if (!remoteCode) return;
+    if (!remoteCode || !remoteEnabled) return;
     const es = new EventSource(`/api/remote/session/${encodeURIComponent(remoteCode)}/events`);
     es.onmessage = (ev) => {
       try {
@@ -415,10 +529,10 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
       }
     };
     return () => es.close();
-  }, [remoteCode, handleScoreAction, selectPauseScreen]);
+  }, [remoteCode, remoteEnabled, handleScoreAction, selectPauseScreen]);
 
   useEffect(() => {
-    if (!remoteCode) return;
+    if (!remoteCode || !remoteEnabled) return;
     fetch(`/api/remote/session/${encodeURIComponent(remoteCode)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -438,9 +552,9 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         activePauseId: score.activePauseId,
       }),
     }).catch(() => {});
-  }, [remoteCode, config.sportId, score]);
+  }, [remoteCode, remoteEnabled, config.sportId, score]);
 
-  // Grabación real con marcador incrustado y buffer circular para repeticiones
+  // Grabación completa del partido
   function toggleRecording() {
     if (!isRecording) {
       const canvas = canvasRef.current;
@@ -449,28 +563,17 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
       const audioTracks = mediaStreamRef.current?.getAudioTracks() ?? [];
       const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
 
-      const preferredTypes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
-      const chosenMime = preferredTypes.find((m) => MediaRecorder.isTypeSupported(m)) ?? 'video/webm';
-      mimeRef.current = chosenMime;
-
-      fullChunksRef.current = [];
-      rollingChunksRef.current = [];
-      initChunkRef.current = null;
-      recordStartRef.current = Date.now();
+      const chosenMime = mimeRef.current;
+      mainChunksRef.current = [];
+      mainRecordStartRef.current = Date.now();
 
       const recorder = new MediaRecorder(combined, { mimeType: chosenMime, videoBitsPerSecond: 3_000_000 });
       recorder.ondataavailable = (ev) => {
-        if (ev.data.size === 0) return;
-        const now = Date.now();
-        if (!initChunkRef.current) initChunkRef.current = ev.data;
-        fullChunksRef.current.push(ev.data);
-        rollingChunksRef.current.push({ blob: ev.data, atMs: now });
-        const keepAfter = now - 25_000;
-        rollingChunksRef.current = rollingChunksRef.current.filter((c) => c.atMs >= keepAfter);
+        if (ev.data.size > 0) mainChunksRef.current.push(ev.data);
       };
       recorder.onstop = async () => {
-        const blob = new Blob(fullChunksRef.current, { type: mimeRef.current });
-        const durationSeconds = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
+        const blob = new Blob(mainChunksRef.current, { type: chosenMime });
+        const durationSeconds = Math.max(1, Math.round((Date.now() - mainRecordStartRef.current) / 1000));
         const item: RecordedItem = {
           id: `vid_${Date.now()}`,
           title: `${configRef.current.home.name} vs ${configRef.current.away.name}`,
@@ -479,63 +582,82 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
           durationSeconds,
           sizeBytes: blob.size,
           createdAt: Date.now(),
-          mimeType: mimeRef.current,
+          mimeType: chosenMime,
         };
         await saveRecordedMedia(item, blob);
         onMediaSaved(item);
         showNotice('Video guardado en la galería.');
       };
-
       recorder.start(500);
-      recorderRef.current = recorder;
+      mainRecorderRef.current = recorder;
       setIsRecording(true);
-      showNotice('Grabando con marcador TV y buffer de repetición activo.');
+      showNotice('Grabando con marcador TV, escudos y tandas incrustadas.');
     } else {
-      recorderRef.current?.stop();
-      recorderRef.current = null;
+      mainRecorderRef.current?.stop();
+      mainRecorderRef.current = null;
       setIsRecording(false);
     }
   }
 
-  // Guardar y MOSTRAR repetición (5, 10 o 15 s) con animación profesional "REPETICIÓN"
+  // Obtener un clip válido y reproducible del buffer de 2 ranuras (sin cortes ni WebM rotos)
+  async function capturePlayableReplayBlob(): Promise<{ blob: Blob; durationSec: number } | null> {
+    const oldestActive = rollingSlotsRef.current[0];
+    if (oldestActive && oldestActive.chunks.length > 1) {
+      if (oldestActive.recorder.state === 'recording') {
+        try { oldestActive.recorder.requestData(); } catch { /* noop */ }
+        await new Promise((r) => window.setTimeout(r, 120));
+      }
+      return {
+        blob: new Blob(oldestActive.chunks, { type: mimeRef.current }),
+        durationSec: Math.max(1, (Date.now() - oldestActive.startedAt) / 1000),
+      };
+    }
+    if (lastCompletedClipRef.current && lastCompletedClipRef.current.blob.size > 0) {
+      return lastCompletedClipRef.current;
+    }
+    if (mainChunksRef.current.length > 0) {
+      return {
+        blob: new Blob(mainChunksRef.current, { type: mimeRef.current }),
+        durationSec: Math.max(1, (Date.now() - mainRecordStartRef.current) / 1000),
+      };
+    }
+    return null;
+  }
+
+  // Disparar REPETICIÓN (5 / 10 / 15 s) con animación profesional, reproducción en vivo y guardado en dispositivo
   async function triggerReplay(seconds: 5 | 10 | 15) {
     if (isReplaying) return;
-    if (!isRecording || rollingChunksRef.current.length === 0) {
-      showNotice('Tocá Iniciar primero para grabar el buffer de repeticiones.');
+    setReplayDuration(seconds);
+    const clip = await capturePlayableReplayBlob();
+    if (!clip || clip.blob.size < 1000) {
+      showNotice('Esperá unos segundos para que el buffer de repetición cargue.');
       return;
     }
 
-    setReplayDuration(seconds);
     setIsReplaying(true);
 
-    const cutoff = Date.now() - seconds * 1000;
-    const recent = rollingChunksRef.current.filter((c) => c.atMs >= cutoff).map((c) => c.blob);
-    const parts = initChunkRef.current && !recent.includes(initChunkRef.current)
-      ? [initChunkRef.current, ...recent]
-      : recent;
-    const blob = new Blob(parts, { type: mimeRef.current });
-
-    // 1. Guardar siempre en galería local (IndexedDB)
+    // 1. Guardar en galería (IndexedDB)
+    const savedSec = Math.min(seconds, Math.max(1, Math.round(clip.durationSec)));
     const item: RecordedItem = {
       id: `rep_${Date.now()}`,
-      title: `Repetición ${seconds}s · ${config.home.shortName} ${formatScoreDisplay(config.sportId, score, true)}-${formatScoreDisplay(config.sportId, score, false)} ${config.away.shortName}`,
+      title: `Repetición ${savedSec}s · ${config.home.shortName} ${formatScoreDisplay(config.sportId, score, true)}-${formatScoreDisplay(config.sportId, score, false)} ${config.away.shortName}`,
       sportName: sport.name,
       isHighlight: true,
-      durationSeconds: seconds,
-      sizeBytes: blob.size,
+      durationSeconds: savedSec,
+      sizeBytes: clip.blob.size,
       createdAt: Date.now(),
       mimeType: mimeRef.current,
     };
-    await saveRecordedMedia(item, blob);
+    await saveRecordedMedia(item, clip.blob);
     onMediaSaved(item);
 
-    // 2. Guardar archivo en el dispositivo si está activado
+    // 2. Descargar en el dispositivo si está activado
     if (config.autoSaveReplayToDevice) {
       const ext = mimeRef.current.includes('mp4') ? 'mp4' : 'webm';
-      const dlUrl = URL.createObjectURL(blob);
+      const dlUrl = URL.createObjectURL(clip.blob);
       const a = document.createElement('a');
       a.href = dlUrl;
-      a.download = `MegCam_Repeticion_${seconds}s_${Date.now()}.${ext}`;
+      a.download = `MegCam_Repeticion_${savedSec}s_${Date.now()}.${ext}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
     }
@@ -545,28 +667,40 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     await new Promise<void>((resolve) => {
       const step = () => {
         const p = Math.min(1, (performance.now() - introStart) / 1100);
-        replayStateRef.current = { phase: 'intro', progress: p, seconds, videoEl: null };
+        replayStateRef.current = { phase: 'intro', progress: p, seconds: savedSec, videoEl: null };
         if (p < 1) requestAnimationFrame(step);
         else resolve();
       };
       step();
     });
 
-    // 4. Reproducir clip dentro de la transmisión en vivo
+    // 4. Reproducir los últimos X segundos dentro del video en vivo
     if (replayUrlRef.current) URL.revokeObjectURL(replayUrlRef.current);
-    const playUrl = URL.createObjectURL(blob);
+    const playUrl = URL.createObjectURL(clip.blob);
     replayUrlRef.current = playUrl;
 
     const rVid = replayVideoElRef.current;
     if (rVid) {
       rVid.src = playUrl;
-      rVid.currentTime = 0;
       rVid.muted = true;
+      rVid.playsInline = true;
+      await new Promise<void>((resolve) => {
+        const onMeta = () => {
+          rVid.onloadedmetadata = null;
+          rVid.onerror = null;
+          const dur = Number.isFinite(rVid.duration) ? rVid.duration : clip.durationSec;
+          rVid.currentTime = Math.max(0, dur - seconds);
+          resolve();
+        };
+        rVid.onloadedmetadata = onMeta;
+        rVid.onerror = () => resolve();
+        window.setTimeout(resolve, 900);
+      });
       await rVid.play().catch(() => {});
-      replayStateRef.current = { phase: 'playing', progress: 0, seconds, videoEl: rVid };
+      replayStateRef.current = { phase: 'playing', progress: 0, seconds: savedSec, videoEl: rVid };
 
       await new Promise<void>((resolve) => {
-        const maxMs = (seconds + 1.5) * 1000;
+        const maxMs = (savedSec + 1.5) * 1000;
         const done = () => {
           rVid.onended = null;
           window.clearTimeout(timer);
@@ -582,16 +716,16 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     await new Promise<void>((resolve) => {
       const step = () => {
         const p = Math.min(1, (performance.now() - outroStart) / 550);
-        replayStateRef.current = { phase: 'outro', progress: p, seconds, videoEl: null };
+        replayStateRef.current = { phase: 'outro', progress: p, seconds: savedSec, videoEl: null };
         if (p < 1) requestAnimationFrame(step);
         else resolve();
       };
       step();
     });
 
-    replayStateRef.current = { phase: 'idle', progress: 0, seconds, videoEl: null };
+    replayStateRef.current = { phase: 'idle', progress: 0, seconds: savedSec, videoEl: null };
     setIsReplaying(false);
-    showNotice(`Repetición de ${seconds} s guardada y reproducida.`);
+    showNotice(`Repetición de ${savedSec}s guardada en el dispositivo.`);
   }
 
   function openTimerEditor() {
@@ -607,6 +741,24 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     setShowTimerModal(false);
   }
 
+  function openTeamEditor(side: 'home' | 'away') {
+    const t = side === 'home' ? config.home : config.away;
+    setTeamNameDraft(t.name);
+    setTeamShortDraft(t.shortName);
+    setShowTeamEdit(side);
+  }
+
+  function saveTeamEditor() {
+    if (!showTeamEdit) return;
+    const cleanName = teamNameDraft.trim() || (showTeamEdit === 'home' ? 'Local' : 'Visitante');
+    const cleanShort = teamShortDraft.trim().toUpperCase().slice(0, 8) || cleanName.slice(0, 4).toUpperCase();
+    onConfigChange({
+      ...config,
+      [showTeamEdit]: { ...config[showTeamEdit], name: cleanName, shortName: cleanShort },
+    });
+    setShowTeamEdit(null);
+  }
+
   function handleFlipCamera() {
     const next = facingMode === 'environment' ? 'user' : 'environment';
     setFacingMode(next);
@@ -615,516 +767,716 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
 
   const actions = getScoreActions(config.sportId);
   const remoteShareUrl = remoteCode ? `${window.location.origin}/?remote=${remoteCode}` : '';
+  const activePause = config.pauseScreens.find((p) => p.id === score.activePauseId) ?? null;
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-black text-white select-none">
-      {/* Elementos <video> visibles en layout (1px opacity-0) para que Chrome/Safari/WebView NUNCA congelen el decode */}
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-black text-white select-none">
+      {/* Elementos <video> visibles en layout (1px opacity-0) para que nunca se congele la decodificación */}
       <video ref={videoElRef} playsInline autoPlay muted className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0" />
       <video ref={replayVideoElRef} playsInline muted className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0" />
 
-      {/* Canvas principal con cámara, marcador TV, escudos, patrocinadores, pausas y repetición */}
-      <canvas
-        ref={canvasRef}
-        width={1280}
-        height={720}
-        onClick={() => setControlsVisible((v) => !v)}
-        className="h-full w-full object-contain bg-black"
-      />
-
       {toast && (
-        <div className="pointer-events-none absolute left-1/2 top-20 z-40 -translate-x-1/2 rounded-xl border border-[#FFD738]/50 bg-black/92 px-4 py-2 text-xs font-semibold text-[#FFD738]">
+        <div className="pointer-events-none fixed left-1/2 top-3 z-[60] -translate-x-1/2 rounded-xl border border-[#FFD738]/70 bg-black/95 px-4 py-2 text-xs font-semibold text-[#FFD738] shadow-lg">
           {toast}
         </div>
       )}
 
-      {micAutoMutedByAd && (
-        <div className="pointer-events-none absolute right-4 top-20 z-30 rounded-lg border border-[#DB3D36]/70 bg-black/90 px-3 py-1.5 text-xs font-bold text-[#DB3D36]">
-          Micrófono silenciado por tanda
-        </div>
-      )}
-
-      {!controlsVisible && (
-        <button
-          onClick={() => setControlsVisible(true)}
-          className="absolute right-4 top-4 z-30 inline-flex h-11 items-center gap-2 rounded-lg border border-white/20 bg-black/80 px-3.5 text-xs font-semibold text-white"
-        >
-          <Eye className="h-4 w-4 text-[#FFD738]" />
-          Mostrar controles
-        </button>
-      )}
-
-      {controlsVisible && (
-        <>
-          {/* Barra superior */}
-          <div className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-black/90 via-black/70 to-transparent px-4 py-2.5">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={onExit}
-                className="inline-flex h-10 items-center justify-center rounded-lg border border-white/15 bg-black/85 px-3 text-xs font-semibold text-white hover:border-[#FFD738]"
-              >
-                Salir
-              </button>
-              <button
-                onClick={ensureRemoteSession}
-                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-black/85 px-3 text-xs font-semibold text-[#FFD738] hover:border-[#FFD738]"
-              >
-                <Smartphone className="h-4 w-4" />
-                {remoteCode ? `Remoto ${remoteCode}` : 'Remoto'}
-              </button>
-              <button
-                onClick={handleFlipCamera}
-                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-black/85 px-3 text-xs font-semibold text-white hover:border-[#58A6D8]"
-                title="Cambiar cámara"
-              >
-                <SwitchCamera className="h-4 w-4" />
-              </button>
-              {!cameraActive && (
-                <button
-                  onClick={() => startCamera(facingMode)}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#58A6D8]/60 bg-black/85 px-3 text-xs font-semibold text-[#58A6D8]"
-                >
-                  <Camera className="h-4 w-4" />
-                  Activar cámara
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-3 text-xs font-medium">
-              {isRecording && (
-                <span className="font-mono-tabular inline-flex items-center gap-1.5 text-[#DB3D36] font-bold">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#DB3D36]" />
-                  REC {formatTimer(recordElapsedSec)}
-                </span>
-              )}
-              <span className={`inline-flex items-center gap-1 ${isOnline ? 'text-[#6AAC6F]' : 'text-[#DB3D36]'}`}>
-                {isOnline ? <Wifi className="h-4 w-4" /> : <WifiOff className="h-4 w-4" />}
-              </span>
-              {batteryLevel !== null && (
-                <span className="font-mono-tabular inline-flex items-center gap-1 text-white">
-                  <Battery className="h-4 w-4 text-[#FFD738]" />
-                  {batteryLevel}%
-                </span>
-              )}
-              <button
-                onClick={() => setControlsVisible(false)}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-white/15 bg-black/85 text-white"
-                aria-label="Ocultar controles"
-              >
-                <EyeOff className="h-4 w-4" />
-              </button>
-            </div>
+      {/* MODO PANTALLA COMPLETA (cámara, marcador TV, banner, escudos, sponsors y pausas 100% sin tapar) */}
+      {isFullscreen ? (
+        <div className="relative flex-1 bg-black">
+          <canvas ref={canvasRef} width={1280} height={720} className="h-full w-full object-contain" />
+          <div className="absolute right-3 bottom-3 z-30 flex items-center gap-2">
+            <button
+              onClick={() => triggerReplay(replayDuration)}
+              disabled={isReplaying}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#FFD738] px-3 text-xs font-bold text-black disabled:opacity-50"
+            >
+              <Repeat className="h-4 w-4" />
+              Rep. {replayDuration}s
+            </button>
+            <button
+              onClick={() => setShowMenuDrawer(true)}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-white/25 bg-black/80 text-white"
+              aria-label="Más opciones"
+            >
+              <MoreHorizontal className="h-5 w-5" />
+            </button>
+            <button
+              onClick={() => setIsFullscreen(false)}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-white/25 bg-black/80 text-[#FFD738]"
+              aria-label="Salir de pantalla completa"
+            >
+              <Minimize2 className="h-5 w-5" />
+            </button>
           </div>
+        </div>
+      ) : (
+        /* MODO CONSOLA DE TRANSMISIÓN (ordenado como la referencia: vista previa arriba-izq, remoto y menú ⋯ arriba-der, cronómetro medio, 2 tarjetas gigantes +/- y barra inferior) */
+        <>
+          <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto p-3 sm:p-4">
+            {/* FILA SUPERIOR: Vista previa 16:9 SIN TAPAR (izq) + Volver / Remoto / ⋯ + Mic / Cronómetro (der) */}
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+              {/* Vista previa 16:9 */}
+              <div className="relative overflow-hidden rounded-xl border border-[#2A2E37] bg-black lg:col-span-5">
+                <div className="aspect-video w-full">
+                  <canvas ref={canvasRef} width={1280} height={720} className="h-full w-full object-contain" />
+                </div>
+                <button
+                  onClick={() => setIsFullscreen(true)}
+                  className="absolute right-2 top-2 inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/75 text-white border border-white/25 hover:border-[#FFD738]"
+                  aria-label="Pantalla completa"
+                  title="Ver en pantalla completa"
+                >
+                  <Maximize2 className="h-4 w-4" />
+                </button>
+                {activePause && (
+                  <div className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-[#DB3D36] px-2 py-0.5 text-[10px] font-bold text-white">
+                    {activePause.isAdBreak ? 'TANDA ACTIVA · MIC OFF' : `PAUSA ${activePause.id}`}
+                  </div>
+                )}
+                {!cameraActive && (
+                  <button
+                    onClick={() => startCamera(facingMode)}
+                    className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md bg-[#58A6D8] px-2 py-1 text-[11px] font-bold text-black"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    Activar cámara
+                  </button>
+                )}
+              </div>
 
-          {cameraError && (
-            <div className="pointer-events-none absolute left-4 top-16 z-20 max-w-sm rounded-lg border border-[#58A6D8]/40 bg-black/85 px-3 py-1.5 text-[11px] text-[#D1D5DB]">
-              {cameraError}
+              {/* Panel derecho superior: Controles principales */}
+              <div className="flex flex-col justify-between gap-2.5 lg:col-span-7">
+                {/* Fila A: Back | Puntuación remota | Tres puntos ⋯ */}
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    onClick={onExit}
+                    className="inline-flex h-11 items-center gap-1 rounded-xl border border-[#23262C] bg-[#0C0D0F] px-3.5 text-sm font-bold text-white hover:border-[#FFD738]"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                    VOLVER
+                  </button>
+
+                  <div className="flex flex-1 max-w-sm items-center justify-between rounded-xl border border-[#23262C] bg-[#14161A] px-3.5 py-2">
+                    <div>
+                      <p className="text-xs font-bold tracking-wide text-white">PUNTUACIÓN REMOTA</p>
+                      <p className={`text-[11px] font-medium ${remoteEnabled && remoteCode ? 'text-[#6AAC6F]' : 'text-[#DB3D36]'}`}>
+                        {remoteEnabled && remoteCode ? `Código activo: ${remoteCode}` : 'Árbitro fuera de línea'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={remoteEnabled}
+                        onClick={() => {
+                          if (!remoteEnabled) ensureRemoteSession();
+                          else setRemoteEnabled(false);
+                        }}
+                        className={`relative h-7 w-12 rounded-full transition-colors ${remoteEnabled ? 'bg-[#FFD738]' : 'bg-[#2A2E37]'}`}
+                      >
+                        <span
+                          className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-transform ${
+                            remoteEnabled ? 'left-6 bg-black' : 'left-1'
+                          }`}
+                        />
+                      </button>
+                      <button
+                        onClick={ensureRemoteSession}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#23262C] bg-black text-white hover:border-[#FFD738]"
+                        aria-label="Compartir enlace remoto"
+                      >
+                        <Share2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Botón de tres puntos ⋯ (Estilo, Pantalla de descanso/tanda, Texto, Patrocinadores) */}
+                  <button
+                    onClick={() => setShowMenuDrawer(true)}
+                    className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-[#FFD738]/60 bg-[#14161A] text-[#FFD738] hover:bg-[#FFD738] hover:text-black transition-colors"
+                    aria-label="Más opciones (imagen, video, tanda y texto)"
+                    title="Opciones: Estilo, Tanda publicitaria, Imagen/Video y Texto"
+                  >
+                    <MoreHorizontal className="h-6 w-6" />
+                  </button>
+                </div>
+
+                {/* Fila B: Micrófono + Cámara + Zoom | Cronómetro grande editable + Play/Pause */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => {
+                        prevMicBeforeAdRef.current = null;
+                        setMicAutoMutedByAd(false);
+                        setMicMuted((m) => !m);
+                      }}
+                      className={`inline-flex h-14 w-14 flex-col items-center justify-center rounded-2xl border font-bold ${
+                        micMuted ? 'border-[#DB3D36] bg-[#DB3D36]/20 text-[#DB3D36]' : 'border-[#23262C] bg-[#0C0D0F] text-white hover:border-[#6AAC6F]'
+                      }`}
+                      title="Micrófono"
+                    >
+                      {micMuted ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
+                      <span className="text-[9px] mt-0.5">{micAutoMutedByAd ? 'AUTO' : micMuted ? 'OFF' : 'ON'}</span>
+                    </button>
+
+                    <button
+                      onClick={handleFlipCamera}
+                      className="inline-flex h-14 w-12 items-center justify-center rounded-2xl border border-[#23262C] bg-[#0C0D0F] text-white hover:border-[#58A6D8]"
+                      title="Cambiar cámara"
+                    >
+                      <SwitchCamera className="h-5 w-5" />
+                    </button>
+
+                    <div className="flex h-14 items-center gap-1 rounded-2xl border border-[#23262C] bg-[#0C0D0F] px-2">
+                      <button
+                        onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#14161A] text-white"
+                      >
+                        <ZoomOut className="h-4 w-4" />
+                      </button>
+                      <span className="font-mono-tabular w-10 text-center text-xs font-bold text-[#FFD738]">{zoom.toFixed(1)}x</span>
+                      <button
+                        onClick={() => setZoom((z) => Math.min(4, Number((z + 0.5).toFixed(1))))}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#14161A] text-white"
+                      >
+                        <ZoomIn className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pastilla grande del cronómetro */}
+                  <div className="flex items-center gap-3 rounded-full border border-[#2A2E37] bg-[#0C0D0F] pl-5 pr-2 py-1.5">
+                    <button onClick={openTimerEditor} className="text-left group">
+                      <p className="text-[10px] font-bold tracking-widest text-[#9CA3AF]">
+                        {sport.isCountDown ? 'CUENTA ATRÁS' : 'CONTAR HASTA'}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <Pencil className="h-4 w-4 text-[#FFD738]" />
+                        <span className="font-mono-tabular text-3xl sm:text-4xl font-extrabold text-white leading-none">
+                          {formatTimer(score.timerSeconds)}
+                        </span>
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={() => setScore((prev) => ({ ...prev, timerRunning: !prev.timerRunning }))}
+                      className="inline-flex h-14 w-14 items-center justify-center rounded-full bg-[#FFD738] text-black hover:bg-[#ffe063] active:scale-95 transition-transform"
+                      aria-label="Iniciar o pausar cronómetro"
+                    >
+                      {score.timerRunning ? <Pause className="h-7 w-7 fill-current" /> : <Play className="h-7 w-7 fill-current ml-0.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Fila C: Extras rápidos por deporte (Minutos extra fútbol, 24s básquet, B-S-O béisbol) */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {(config.sportId === 'futbol' || config.sportId === 'futsal' || config.sportId === 'handball' || config.sportId === 'rugby') && (
+                    <div className="flex items-center gap-1.5 rounded-lg border border-[#23262C] bg-[#0C0D0F] px-2.5 py-1.5 text-xs">
+                      <span className="text-[#9CA3AF] font-semibold">Min. extra:</span>
+                      <button
+                        onClick={() => setScore((p) => ({ ...p, addedTimeMinutes: Math.max(0, p.addedTimeMinutes - 1) }))}
+                        className="h-7 w-7 rounded bg-[#1F232B] font-bold text-white"
+                      >
+                        -
+                      </button>
+                      <span className="font-mono-tabular min-w-[32px] text-center font-bold text-[#6AAC6F]">+{score.addedTimeMinutes}&apos;</span>
+                      <button
+                        onClick={() => setScore((p) => ({ ...p, addedTimeMinutes: p.addedTimeMinutes + 1 }))}
+                        className="h-7 w-7 rounded bg-[#6AAC6F] font-bold text-black"
+                      >
+                        +
+                      </button>
+                    </div>
+                  )}
+
+                  {sport.usesShotClock && (
+                    <div className="flex items-center gap-1.5 rounded-lg border border-[#23262C] bg-[#0C0D0F] px-2.5 py-1.5 text-xs">
+                      <span className="text-[#FFD738] font-mono-tabular font-bold">Pos: {score.shotClockSeconds}s</span>
+                      <button onClick={() => setScore((p) => ({ ...p, shotClockSeconds: 24 }))} className="rounded bg-[#FFD738] px-2 py-1 text-[11px] font-bold text-black">24</button>
+                      <button onClick={() => setScore((p) => ({ ...p, shotClockSeconds: 14 }))} className="rounded bg-[#58A6D8] px-2 py-1 text-[11px] font-bold text-black">14</button>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={() => setScore((prev) => ({ ...prev, timerRunning: false, timerSeconds: sport.isCountDown ? sport.defaultDurationSeconds : 0 }))}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#23262C] bg-[#0C0D0F] px-2.5 text-xs text-[#A0A7B4] hover:text-white"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reiniciar reloj
+                  </button>
+
+                  {activePause ? (
+                    <button
+                      onClick={() => selectPauseScreen(null)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#6AAC6F] px-3 text-xs font-bold text-black"
+                    >
+                      Volver al vivo (quitar tanda)
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setShowMenuDrawer(true)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#23262C] bg-[#0C0D0F] px-3 text-xs font-semibold text-[#FFD738] hover:border-[#FFD738]"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      Poner tanda / imagen / video
+                    </button>
+                  )}
+
+                  {cameraError && <span className="text-[11px] text-[#58A6D8]">{cameraError}</span>}
+                </div>
+              </div>
             </div>
-          )}
 
-          {/* Panel inferior con marcador +/- bien visible, repetición 5/10/15s, tanda publicitaria y cámara */}
-          <div className="absolute inset-x-0 bottom-0 z-20 border-t border-[#23262C] bg-black/92 px-3 py-2.5 backdrop-blur-md space-y-2">
-            {/* Fila 1: Goles / Puntos grandes y claros */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Local */}
-                <div className="flex items-center gap-1 rounded-xl border border-[#23262C] bg-[#0C0D0F] p-1">
-                  <span className="px-2 font-display text-sm font-bold" style={{ color: config.home.color }}>
+            {/* FILA CENTRAL: Dos tarjetas gigantes Local / Visitante (igual a la referencia, oscuro moderno) */}
+            <div className="grid flex-1 grid-cols-1 gap-3 md:grid-cols-2 min-h-[156px]">
+              {/* Tarjeta Local */}
+              <div className="relative flex flex-col justify-between rounded-2xl border border-[#23262C] bg-[#0C0D0F] px-5 py-3">
+                <div className="flex items-center justify-center gap-2.5">
+                  <span className="h-4 w-4 rounded-full shrink-0" style={{ backgroundColor: config.home.color }} />
+                  {config.home.crestDataUrl && config.home.crestMediaType !== 'video' && (
+                    <img src={config.home.crestDataUrl} alt="" className="h-7 w-7 rounded object-contain bg-white/10 p-0.5" />
+                  )}
+                  <span className="font-display text-lg sm:text-xl font-bold tracking-wide text-white uppercase">
                     {config.home.shortName}
                   </span>
-                  <span className="font-mono-tabular px-2 text-lg font-bold text-white">
-                    {formatScoreDisplay(config.sportId, score, true)}
-                  </span>
-                  {actions.map((act) => (
-                    <button
-                      key={`lh-${act.label}`}
-                      onClick={() => handleScoreAction(true, act.delta, Boolean(act.isWicket))}
-                      className="h-10 min-w-[42px] rounded-lg px-2.5 text-xs font-bold transition-transform active:scale-95"
-                      style={{
-                        backgroundColor: act.delta < 0 ? '#1F232B' : config.home.color,
-                        color: act.delta < 0 ? '#FFFFFF' : '#000000',
-                      }}
-                    >
-                      {act.label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Visitante */}
-                <div className="flex items-center gap-1 rounded-xl border border-[#23262C] bg-[#0C0D0F] p-1">
-                  <span className="px-2 font-display text-sm font-bold" style={{ color: config.away.color }}>
-                    {config.away.shortName}
-                  </span>
-                  <span className="font-mono-tabular px-2 text-lg font-bold text-white">
-                    {formatScoreDisplay(config.sportId, score, false)}
-                  </span>
-                  {actions.map((act) => (
-                    <button
-                      key={`la-${act.label}`}
-                      onClick={() => handleScoreAction(false, act.delta, Boolean(act.isWicket))}
-                      className="h-10 min-w-[42px] rounded-lg px-2.5 text-xs font-bold transition-transform active:scale-95"
-                      style={{
-                        backgroundColor: act.delta < 0 ? '#1F232B' : config.away.color,
-                        color: '#FFFFFF',
-                      }}
-                    >
-                      {act.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Período, reloj y detalles del deporte */}
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() =>
-                    setScore((prev) =>
-                      sport.usesInnings
-                        ? prev.isTopInning
-                          ? { ...prev, isTopInning: false }
-                          : { ...prev, isTopInning: true, period: prev.period + 1 }
-                        : { ...prev, period: prev.period + 1 }
-                    )
-                  }
-                  className="h-10 rounded-lg border border-[#23262C] bg-[#14161A] px-3 text-xs font-semibold text-[#58A6D8]"
-                >
-                  {formatPeriodLabel(config.sportId, score)} +
-                </button>
-
-                <button
-                  onClick={() => setShowSportExtras(true)}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#23262C] bg-[#14161A] px-3 text-xs font-semibold text-white hover:border-[#FFD738]"
-                  title="Ajustes del deporte"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#FFD738]" />
-                  Más
-                </button>
-
-                <div className="flex items-center gap-1 rounded-lg border border-[#23262C] bg-[#14161A] p-1">
-                  <button
-                    onClick={() => setScore((prev) => ({ ...prev, timerRunning: !prev.timerRunning }))}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#FFD738] text-black"
-                    aria-label="Iniciar o pausar reloj"
-                  >
-                    {score.timerRunning ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                  </button>
-                  <button
-                    onClick={openTimerEditor}
-                    className="font-mono-tabular h-8 px-2 text-sm font-bold text-white"
-                  >
-                    {formatTimer(score.timerSeconds)}
-                  </button>
-                  <button
-                    onClick={() =>
-                      setScore((prev) => ({
-                        ...prev,
-                        timerRunning: false,
-                        timerSeconds: sport.isCountDown ? sport.defaultDurationSeconds : 0,
-                      }))
-                    }
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#9CA3AF] hover:text-white"
-                    aria-label="Reiniciar reloj"
-                  >
-                    <RotateCcw className="h-4 w-4" />
+                  <button onClick={() => openTeamEditor('home')} className="text-[#9CA3AF] hover:text-[#FFD738]" aria-label="Editar equipo local">
+                    <Pencil className="h-4 w-4" />
                   </button>
                 </div>
-              </div>
-            </div>
 
-            {/* Fila 2: Repetición 5/10/15s, Tandas publicitarias, Zoom, Mic y REC */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="flex items-center gap-1 rounded-lg border border-[#23262C] bg-[#0C0D0F] p-1">
-                  <span className="inline-flex items-center gap-1 px-2 text-xs font-semibold text-[#6AAC6F]">
-                    <Repeat className="h-3.5 w-3.5" />
-                    Repetición:
-                  </span>
-                  {([5, 10, 15] as const).map((sec) => (
-                    <button
-                      key={`rep-${sec}`}
-                      disabled={isReplaying}
-                      onClick={() => triggerReplay(sec)}
-                      className={`h-9 rounded-md px-3 text-xs font-bold tabular-nums transition-colors ${
-                        replayDuration === sec
-                          ? 'bg-[#6AAC6F] text-black'
-                          : 'bg-[#14161A] text-white hover:bg-[#6AAC6F]/25'
-                      } disabled:opacity-50`}
-                    >
-                      {sec}s
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  onClick={() => setShowPausePicker(true)}
-                  className={`h-10 rounded-lg px-3.5 text-xs font-bold ${
-                    score.activePauseId !== null
-                      ? 'bg-[#FFD738] text-black'
-                      : 'border border-[#23262C] bg-[#14161A] text-white hover:border-[#FFD738]'
-                  }`}
-                >
-                  {score.activePauseId !== null ? `Tanda / Pausa ${score.activePauseId}` : 'Tandas / Pausas'}
-                </button>
-
-                <div className="hidden md:flex items-center gap-2 rounded-lg border border-[#23262C] bg-[#14161A] px-3 h-10">
-                  <span className="text-[11px] text-[#9CA3AF] font-mono-tabular">Zoom {zoom.toFixed(1)}x</span>
-                  <input
-                    type="range"
-                    min={1}
-                    max={3}
-                    step={0.1}
-                    value={zoom}
-                    onChange={(e) => setZoom(parseFloat(e.target.value))}
-                    className="meg-slider w-20"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    prevMicBeforeAdRef.current = null;
-                    setMicAutoMutedByAd(false);
-                    setMicMuted((m) => !m);
-                  }}
-                  className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold ${
-                    micMuted ? 'border-[#DB3D36] bg-[#DB3D36]/20 text-[#DB3D36]' : 'border-[#23262C] bg-[#14161A] text-white'
-                  }`}
-                >
-                  {micMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                  {micMuted ? 'Mic OFF' : 'Mic ON'}
-                </button>
-
-                <button
-                  onClick={toggleRecording}
-                  className={`inline-flex h-10 items-center gap-2 rounded-lg px-5 text-sm font-bold ${
-                    isRecording ? 'bg-[#DB3D36] text-white' : 'bg-[#FFD738] text-black'
-                  }`}
-                >
-                  {isRecording ? <Square className="h-4 w-4 fill-current" /> : <Video className="h-4 w-4" />}
-                  {isRecording ? 'Detener' : 'Iniciar'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </>
-      )}
-
-      {/* Modal de Tandas publicitarias y pausas (con carga rápida de PNG/JPG/Video) */}
-      {showPausePicker && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4">
-          <div className="w-full max-w-2xl rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h2 className="text-base font-semibold text-white">Tandas publicitarias y pausas</h2>
-                <p className="text-xs text-[#9CA3AF]">
-                  Podés subir imágenes PNG/JPG o videos MP4/WebM. Al activar una tanda, el micrófono se silencia automáticamente.
-                </p>
-              </div>
-              <button onClick={() => setShowPausePicker(false)} className="text-[#9CA3AF] hover:text-white">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <button
-                onClick={() => {
-                  selectPauseScreen(null);
-                  setShowPausePicker(false);
-                }}
-                className={`rounded-xl border p-4 text-left sm:col-span-2 ${
-                  score.activePauseId === null ? 'border-[#6AAC6F] bg-[#6AAC6F]/15' : 'border-[#23262C] bg-[#14161A]'
-                }`}
-              >
-                <p className="text-sm font-bold text-[#6AAC6F]">Volver en vivo (restaurar micrófono)</p>
-                <p className="text-xs text-[#9CA3AF]">Muestra cámara, marcador TV y audio normal.</p>
-              </button>
-              {config.pauseScreens.map((ps) => (
-                <div
-                  key={ps.id}
-                  className={`rounded-xl border p-3.5 space-y-2.5 ${
-                    score.activePauseId === ps.id ? 'border-[#FFD738] bg-[#FFD738]/12' : 'border-[#23262C] bg-[#14161A]'
-                  }`}
-                >
+                <div className="my-1 flex items-center justify-between gap-2">
                   <button
-                    onClick={() => {
-                      selectPauseScreen(ps.id);
-                      setShowPausePicker(false);
-                    }}
-                    className="w-full text-left"
+                    onClick={() => handleScoreAction(true, -1)}
+                    className="inline-flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-[#1F232B] text-4xl font-bold text-white hover:bg-[#2E3440] active:scale-95 transition-transform"
+                    aria-label="Restar local"
                   >
-                    <p className="text-sm font-bold text-white">{ps.title || `Pausa ${ps.id}`}</p>
-                    <p className="text-xs text-[#9CA3AF] truncate">
-                      {ps.mediaType === 'video' ? 'Video cargado' : ps.imageDataUrl ? 'Imagen cargada' : ps.subtitle}
+                    −
+                  </button>
+                  <div className="text-center">
+                    <p className="text-[11px] font-semibold tracking-widest text-[#9CA3AF]">PUNTO</p>
+                    <p className="font-mono-tabular text-6xl sm:text-7xl font-extrabold leading-none text-white">
+                      {formatScoreDisplay(config.sportId, score, true)}
                     </p>
-                  </button>
-                  <label className="inline-flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#23262C] bg-black text-[11px] font-semibold text-[#58A6D8] hover:border-[#58A6D8]">
-                    <Upload className="h-3 w-3" />
-                    Subir PNG / JPG / Video
-                    <input
-                      type="file"
-                      accept={MEDIA_ACCEPT}
-                      className="hidden"
-                      onChange={(e) => handleQuickPauseUpload(ps.id, e.target.files?.[0])}
-                    />
-                  </label>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Controles extra por deporte (adición en fútbol, 24s y faltas en básquet, B-S-O y bases en béisbol, etc.) */}
-      {showSportExtras && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-white">Controles de {sport.name}</h2>
-              <button onClick={() => setShowSportExtras(false)} className="text-[#9CA3AF] hover:text-white">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {config.sportId === 'futbol' && (
-              <div className="flex items-center justify-between rounded-xl border border-[#23262C] bg-[#14161A] p-3">
-                <span className="text-sm text-white">Tiempo adicionado: +{score.addedTimeMinutes}&apos;</span>
-                <div className="flex gap-1.5">
+                  </div>
                   <button
-                    onClick={() => setScore((p) => ({ ...p, addedTimeMinutes: Math.max(0, p.addedTimeMinutes - 1) }))}
-                    className="h-9 w-9 rounded-lg bg-[#262A32] font-bold text-white"
-                  >
-                    -
-                  </button>
-                  <button
-                    onClick={() => setScore((p) => ({ ...p, addedTimeMinutes: p.addedTimeMinutes + 1 }))}
-                    className="h-9 w-9 rounded-lg bg-[#6AAC6F] font-bold text-black"
+                    onClick={() => handleScoreAction(true, actions[0]?.delta ?? 1, Boolean(actions[0]?.isWicket))}
+                    className="inline-flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-[#FFD738] text-4xl font-bold text-black hover:bg-[#ffe063] active:scale-95 transition-transform"
+                    aria-label="Sumar local"
                   >
                     +
                   </button>
                 </div>
-              </div>
-            )}
 
-            {sport.usesShotClock && (
-              <div className="space-y-2 rounded-xl border border-[#23262C] bg-[#14161A] p-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm text-white">Reloj de posesión: {score.shotClockSeconds}s</span>
-                  <div className="flex gap-1.5">
-                    <button onClick={() => setScore((p) => ({ ...p, shotClockSeconds: 24 }))} className="h-9 rounded-lg bg-[#FFD738] px-3 text-xs font-bold text-black">24s</button>
-                    <button onClick={() => setScore((p) => ({ ...p, shotClockSeconds: 14 }))} className="h-9 rounded-lg bg-[#58A6D8] px-3 text-xs font-bold text-black">14s</button>
+                {actions.length > 2 && (
+                  <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                    {actions.map((act) => (
+                      <button
+                        key={`h-extra-${act.label}`}
+                        onClick={() => handleScoreAction(true, act.delta, Boolean(act.isWicket))}
+                        className="rounded-lg border border-[#23262C] bg-[#14161A] px-2.5 py-1 text-xs font-bold text-white hover:border-[#FFD738]"
+                      >
+                        {act.label}
+                      </button>
+                    ))}
                   </div>
-                </div>
-                <div className="flex justify-between gap-2 text-xs">
-                  <button onClick={() => setScore((p) => ({ ...p, homeFouls: p.homeFouls + 1 }))} className="h-9 flex-1 rounded-lg bg-[#262A32] text-white">
-                    Falta {config.home.shortName} ({score.homeFouls})
-                  </button>
-                  <button onClick={() => setScore((p) => ({ ...p, awayFouls: p.awayFouls + 1 }))} className="h-9 flex-1 rounded-lg bg-[#262A32] text-white">
-                    Falta {config.away.shortName} ({score.awayFouls})
-                  </button>
-                </div>
+                )}
               </div>
-            )}
 
-            {sport.usesInnings && (
-              <div className="space-y-3 rounded-xl border border-[#23262C] bg-[#14161A] p-3">
-                <div className="flex gap-2">
-                  <button onClick={() => setScore((p) => ({ ...p, balls: (p.balls + 1) % 4 }))} className="h-10 flex-1 rounded-lg bg-[#262A32] text-xs font-bold text-white">Bolas: {score.balls}</button>
-                  <button onClick={() => setScore((p) => ({ ...p, strikes: (p.strikes + 1) % 3 }))} className="h-10 flex-1 rounded-lg bg-[#262A32] text-xs font-bold text-white">Strikes: {score.strikes}</button>
-                  <button onClick={() => setScore((p) => ({ ...p, outs: (p.outs + 1) % 3 }))} className="h-10 flex-1 rounded-lg bg-[#DB3D36] text-xs font-bold text-white">Outs: {score.outs}</button>
+              {/* Tarjeta Visitante */}
+              <div className="relative flex flex-col justify-between rounded-2xl border border-[#23262C] bg-[#0C0D0F] px-5 py-3">
+                <div className="flex items-center justify-center gap-2.5">
+                  <span className="h-4 w-4 rounded-full shrink-0" style={{ backgroundColor: config.away.color }} />
+                  {config.away.crestDataUrl && config.away.crestMediaType !== 'video' && (
+                    <img src={config.away.crestDataUrl} alt="" className="h-7 w-7 rounded object-contain bg-white/10 p-0.5" />
+                  )}
+                  <span className="font-display text-lg sm:text-xl font-bold tracking-wide text-white uppercase">
+                    {config.away.shortName}
+                  </span>
+                  <button onClick={() => openTeamEditor('away')} className="text-[#9CA3AF] hover:text-[#FFD738]" aria-label="Editar equipo visitante">
+                    <Pencil className="h-4 w-4" />
+                  </button>
                 </div>
-                <div className="flex gap-2">
-                  {(['1B', '2B', '3B'] as const).map((lbl, idx) => (
+
+                <div className="my-1 flex items-center justify-between gap-2">
+                  <button
+                    onClick={() => handleScoreAction(false, -1)}
+                    className="inline-flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-[#1F232B] text-4xl font-bold text-white hover:bg-[#2E3440] active:scale-95 transition-transform"
+                    aria-label="Restar visitante"
+                  >
+                    −
+                  </button>
+                  <div className="text-center">
+                    <p className="text-[11px] font-semibold tracking-widest text-[#9CA3AF]">PUNTO</p>
+                    <p className="font-mono-tabular text-6xl sm:text-7xl font-extrabold leading-none text-white">
+                      {formatScoreDisplay(config.sportId, score, false)}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => handleScoreAction(false, actions[0]?.delta ?? 1, Boolean(actions[0]?.isWicket))}
+                    className="inline-flex h-16 w-16 sm:h-20 sm:w-20 items-center justify-center rounded-full bg-[#FFD738] text-4xl font-bold text-black hover:bg-[#ffe063] active:scale-95 transition-transform"
+                    aria-label="Sumar visitante"
+                  >
+                    +
+                  </button>
+                </div>
+
+                {actions.length > 2 && (
+                  <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                    {actions.map((act) => (
+                      <button
+                        key={`a-extra-${act.label}`}
+                        onClick={() => handleScoreAction(false, act.delta, Boolean(act.isWicket))}
+                        className="rounded-lg border border-[#23262C] bg-[#14161A] px-2.5 py-1 text-xs font-bold text-white hover:border-[#FFD738]"
+                      >
+                        {act.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* BARRA INFERIOR FIJA (igual al orden de la imagen: Comienzo | Tiempo REC | Repetición/Highlight 5/10/15s | Set/Período -/+ | Batería & Red) */}
+          <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[#23262C] bg-[#0C0D0F] px-4 py-2.5">
+            {/* Comienzo / Detener + Estado */}
+            <div className="flex items-center gap-3">
+              <button
+                onClick={toggleRecording}
+                className={`inline-flex h-12 w-12 items-center justify-center rounded-full border-2 border-white/25 transition-transform active:scale-95 ${
+                  isRecording ? 'bg-[#DB3D36] text-white' : 'bg-[#DB3D36] text-transparent hover:brightness-110'
+                }`}
+                aria-label={isRecording ? 'Detener grabación' : 'Comenzar grabación'}
+              >
+                {isRecording && <Square className="h-5 w-5 fill-current" />}
+              </button>
+              <div className="leading-tight">
+                <p className="font-mono-tabular text-sm font-bold text-white">
+                  {formatHms(recordElapsedSec)}
+                </p>
+                <p className={`text-[11px] font-medium ${isRecording ? 'text-[#6AAC6F]' : 'text-[#FFD738]'}`}>
+                  {isRecording ? 'Grabando video con marcador' : `Buffer repetición: ${bufferReadySec}s`}
+                </p>
+              </div>
+            </div>
+
+            {/* Repetición / Highlight con selector 5 / 10 / 15s */}
+            <div className="flex items-center gap-1.5 rounded-full bg-[#FFD738] p-1 pl-3 text-black">
+              <Repeat className="h-4 w-4 shrink-0" />
+              <span className="text-xs font-extrabold mr-1">REPETICIÓN</span>
+              {([5, 10, 15] as const).map((sec) => (
+                <button
+                  key={`rep-${sec}`}
+                  disabled={isReplaying}
+                  onClick={() => triggerReplay(sec)}
+                  className={`h-8 rounded-full px-3 text-xs font-extrabold tabular-nums transition-colors ${
+                    replayDuration === sec ? 'bg-black text-[#FFD738]' : 'bg-black/15 text-black hover:bg-black/30'
+                  } disabled:opacity-40`}
+                >
+                  {sec}s
+                </button>
+              ))}
+            </div>
+
+            {/* SET / PERÍODO -/+ */}
+            <div className="flex items-center gap-2.5">
+              <button
+                onClick={() => setScore((prev) => ({ ...prev, period: Math.max(1, prev.period - 1) }))}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#2A2E37] bg-[#14161A] text-xl font-bold text-white"
+              >
+                −
+              </button>
+              <div className="text-center leading-tight min-w-[82px]">
+                <p className="font-mono-tabular text-lg font-extrabold text-white">{score.period}</p>
+                <p className="text-[10px] font-bold tracking-wider text-[#9CA3AF]">
+                  {sport.periodLabel.toUpperCase()}
+                </p>
+              </div>
+              <button
+                onClick={() => setScore((prev) => ({ ...prev, period: prev.period + 1 }))}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#2A2E37] bg-[#14161A] text-xl font-bold text-white"
+              >
+                +
+              </button>
+            </div>
+
+            {/* Red + Batería */}
+            <div className="flex items-center gap-3 text-xs font-bold">
+              <span className={isOnline ? 'text-[#6AAC6F]' : 'text-[#DB3D36]'}>
+                {isOnline ? <Wifi className="h-4 w-4" /> : <WifiOff className="h-4 w-4" />}
+              </span>
+              <span className="inline-flex items-center gap-1 text-white font-mono-tabular">
+                <Battery className="h-4 w-4 text-[#FFD738]" />
+                {batteryLevel !== null ? `${batteryLevel}%` : '--'}
+              </span>
+            </div>
+          </footer>
+        </>
+      )}
+
+      {/* MENÚ LATERAL DE TRES PUNTOS (⋯) — Estilo, Pantalla de descanso / Tanda con Imagen o Video, Texto y Patrocinadores */}
+      {showMenuDrawer && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm">
+          <div className="flex h-full w-full max-w-md flex-col border-l border-[#23262C] bg-[#0C0D0F] text-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#23262C] px-5 py-4">
+              <h2 className="font-display text-xl font-bold text-[#FFD738]">Opciones en vivo</h2>
+              <button
+                onClick={() => setShowMenuDrawer(false)}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#23262C] text-white hover:border-[#FFD738]"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-6">
+              {/* 1. ESTILO */}
+              <section className="space-y-2.5">
+                <div className="flex items-center gap-2 text-sm font-bold text-white">
+                  <SlidersHorizontal className="h-4 w-4 text-[#FFD738]" />
+                  ESTILO DE MARCADOR
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {SCOREBOARD_STYLES.map((st) => (
                     <button
-                      key={lbl}
-                      onClick={() =>
-                        setScore((p) => {
-                          const next: [boolean, boolean, boolean] = [...p.bases] as [boolean, boolean, boolean];
-                          next[idx] = !next[idx];
-                          return { ...p, bases: next };
-                        })
-                      }
-                      className={`h-10 flex-1 rounded-lg text-xs font-bold ${
-                        score.bases[idx] ? 'bg-[#FFD738] text-black' : 'bg-black text-[#9CA3AF] border border-[#23262C]'
+                      key={st.id}
+                      onClick={() => onConfigChange({ ...config, scoreboardStyle: st.id })}
+                      className={`rounded-xl border px-3 py-2 text-left text-xs font-semibold ${
+                        config.scoreboardStyle === st.id
+                          ? 'border-[#FFD738] bg-[#FFD738]/15 text-[#FFD738]'
+                          : 'border-[#23262C] bg-[#14161A] text-white'
                       }`}
                     >
-                      {lbl}
+                      {st.name}
                     </button>
                   ))}
                 </div>
-              </div>
-            )}
+              </section>
 
-            {sport.usesDownDistance && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#23262C] bg-[#14161A] p-3">
-                <button onClick={() => setScore((p) => ({ ...p, down: (p.down % 4) + 1 }))} className="h-10 flex-1 rounded-lg bg-[#FFD738] text-xs font-bold text-black">
-                  Down: {score.down}º
-                </button>
-                <button onClick={() => setScore((p) => ({ ...p, distance: p.distance === 10 ? 5 : p.distance === 5 ? 1 : 10 }))} className="h-10 flex-1 rounded-lg bg-[#58A6D8] text-xs font-bold text-black">
-                  Yardas: {score.distance}
-                </button>
-                <button onClick={() => setScore((p) => ({ ...p, possession: p.possession === 'home' ? 'away' : 'home' }))} className="h-10 flex-1 rounded-lg bg-[#262A32] text-xs font-bold text-white">
-                  Posesión: {pName(config, score.possession)}
-                </button>
-              </div>
-            )}
+              {/* 2. PANTALLA DE DESCANSO / TANDA PUBLICITARIA (añadir imagen PNG/JPG o video MP4/WebM) */}
+              <section className="space-y-3 border-t border-[#23262C] pt-5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-bold text-white">PANTALLA DE DESCANSO / TANDA</p>
+                    <p className="text-[11px] text-[#9CA3AF]">Silencia el micrófono automáticamente al activar una tanda.</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={score.activePauseId !== null}
+                    onClick={() => selectPauseScreen(score.activePauseId !== null ? null : 1)}
+                    className={`relative h-7 w-12 rounded-full transition-colors ${
+                      score.activePauseId !== null ? 'bg-[#FFD738]' : 'bg-[#2A2E37]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 h-5 w-5 rounded-full transition-transform ${
+                        score.activePauseId !== null ? 'left-6 bg-black' : 'left-1 bg-white'
+                      }`}
+                    />
+                  </button>
+                </div>
 
-            {(sport.usesGames || sport.usesSets) && (
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setScore((p) => ({ ...p, possession: p.possession === 'home' ? 'away' : 'home' }))}
-                  className="h-10 flex-1 rounded-lg bg-[#FFD738] text-xs font-bold text-black"
-                >
-                  Cambiar saque ({pName(config, score.possession)})
-                </button>
-                <button
-                  onClick={() => setScore((p) => ({ ...p, homeSets: p.homeSets + 1 }))}
-                  className="h-10 rounded-lg bg-[#262A32] px-3 text-xs font-bold text-white"
-                >
-                  +Set {config.home.shortName}
-                </button>
-                <button
-                  onClick={() => setScore((p) => ({ ...p, awaySets: p.awaySets + 1 }))}
-                  className="h-10 rounded-lg bg-[#262A32] px-3 text-xs font-bold text-white"
-                >
-                  +Set {config.away.shortName}
-                </button>
-              </div>
-            )}
+                <div className="space-y-2.5">
+                  {config.pauseScreens.map((ps) => {
+                    const isActive = score.activePauseId === ps.id;
+                    return (
+                      <div
+                        key={ps.id}
+                        className={`rounded-xl border p-3 space-y-2 ${
+                          isActive ? 'border-[#FFD738] bg-[#FFD738]/12' : 'border-[#23262C] bg-[#14161A]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-white truncate">{ps.title || `Tanda ${ps.id}`}</p>
+                            <p className="text-[10px] text-[#9CA3AF] truncate">
+                              {ps.imageDataUrl
+                                ? ps.mediaType === 'video'
+                                  ? 'Video cargado listo'
+                                  : 'Imagen cargada lista'
+                                : 'Sin imagen ni video aún'}
+                            </p>
+                          </div>
+                          <button
+                            onClick={() => selectPauseScreen(isActive ? null : ps.id)}
+                            className={`rounded-lg px-3 py-1.5 text-[11px] font-bold ${
+                              isActive ? 'bg-[#DB3D36] text-white' : 'bg-[#FFD738] text-black'
+                            }`}
+                          >
+                            {isActive ? 'Quitar' : 'Mostrar'}
+                          </button>
+                        </div>
 
-            <button
-              onClick={() => setShowSportExtras(false)}
-              className="h-11 w-full rounded-lg bg-[#FFD738] text-sm font-bold text-black"
-            >
-              Listo
-            </button>
+                        <div className="flex items-center gap-2">
+                          <label className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#2A2E37] bg-black py-1.5 text-[11px] font-semibold text-[#58A6D8] hover:border-[#58A6D8]">
+                            <Upload className="h-3.5 w-3.5" />
+                            Añadir imagen o video
+                            <input
+                              type="file"
+                              accept={MEDIA_ACCEPT}
+                              className="hidden"
+                              onChange={(e) => handleQuickPauseUpload(ps.id, e.target.files?.[0])}
+                            />
+                          </label>
+                          {ps.imageDataUrl && (
+                            <button
+                              onClick={() =>
+                                onConfigChange({
+                                  ...config,
+                                  pauseScreens: config.pauseScreens.map((p) =>
+                                    p.id === ps.id ? { ...p, imageDataUrl: null, mediaType: 'image' } : p
+                                  ),
+                                })
+                              }
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#2A2E37] text-[#DB3D36]"
+                              aria-label="Quitar archivo"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* 3. TEXTO / BANNER EN VIVO */}
+              <section className="space-y-3 border-t border-[#23262C] pt-5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                    <Type className="h-4 w-4 text-[#58A6D8]" />
+                    TEXTO / BANNER EN VIVO
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(config.bannerTextEnabled)}
+                    onClick={() => onConfigChange({ ...config, bannerTextEnabled: !config.bannerTextEnabled })}
+                    className={`relative h-7 w-12 rounded-full transition-colors ${
+                      config.bannerTextEnabled ? 'bg-[#6AAC6F]' : 'bg-[#2A2E37]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-transform ${
+                        config.bannerTextEnabled ? 'left-6' : 'left-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <input
+                  value={config.bannerText ?? ''}
+                  onChange={(e) => onConfigChange({ ...config, bannerText: e.target.value })}
+                  placeholder="Ej: ¡Dejá tu like y suscribite! · Final Copa"
+                  className="h-10 w-full rounded-lg border border-[#23262C] bg-black px-3 text-xs text-white focus:border-[#FFD738] outline-none"
+                />
+              </section>
+
+              {/* 4. PATROCINADORES (0-6) */}
+              <section className="space-y-3 border-t border-[#23262C] pt-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-white">PATROCINADORES ({config.sponsors.length}/6)</span>
+                  {config.sponsors.length < 6 && (
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#58A6D8] px-3 py-1.5 text-[11px] font-bold text-black">
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      Añadir PNG/JPG/Video
+                      <input
+                        type="file"
+                        accept={MEDIA_ACCEPT}
+                        multiple
+                        className="hidden"
+                        onChange={(e) => handleQuickSponsorUpload(e.target.files)}
+                      />
+                    </label>
+                  )}
+                </div>
+                {config.sponsors.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {config.sponsors.map((sp) => (
+                      <div key={sp.id} className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-[#23262C] bg-black p-1">
+                        {sp.mediaType === 'video' ? (
+                          <video src={sp.dataUrl} muted loop autoPlay playsInline className="max-h-full max-w-full object-contain" />
+                        ) : (
+                          <img src={sp.dataUrl} alt={sp.name} className="max-h-full max-w-full object-contain" />
+                        )}
+                        <button
+                          onClick={() =>
+                            onConfigChange({
+                              ...config,
+                              sponsors: config.sponsors.filter((i) => i.id !== sp.id),
+                            })
+                          }
+                          className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-[#DB3D36] text-white"
+                          aria-label="Eliminar patrocinador"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Editor de cronómetro */}
+      {/* Editor rápido de cronómetro */}
       {showTimerModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4">
-          <div className="w-full max-w-xs rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5">
-            <h2 className="text-base font-semibold text-white">Editar cronómetro</h2>
-            <div className="mt-4 flex items-center gap-2">
+          <div className="w-full max-w-xs rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5 space-y-4">
+            <h2 className="text-base font-bold text-white">Editar cronómetro</h2>
+            <div className="flex items-center gap-2">
               <input
                 value={timerDraftMin}
                 onChange={(e) => setTimerDraftMin(e.target.value.replace(/\D/g, '').slice(0, 3))}
-                className="font-mono-tabular h-12 w-full rounded-lg border border-[#23262C] bg-[#14161A] text-center text-xl font-bold text-white"
+                className="font-mono-tabular h-14 w-full rounded-xl border border-[#23262C] bg-black text-center text-2xl font-bold text-white"
                 placeholder="MM"
               />
-              <span className="text-xl font-bold text-[#FFD738]">:</span>
+              <span className="text-2xl font-bold text-[#FFD738]">:</span>
               <input
                 value={timerDraftSec}
                 onChange={(e) => setTimerDraftSec(e.target.value.replace(/\D/g, '').slice(0, 2))}
-                className="font-mono-tabular h-12 w-full rounded-lg border border-[#23262C] bg-[#14161A] text-center text-xl font-bold text-white"
+                className="font-mono-tabular h-14 w-full rounded-xl border border-[#23262C] bg-black text-center text-2xl font-bold text-white"
                 placeholder="SS"
               />
             </div>
-            <div className="mt-4 flex gap-2">
-              <button onClick={() => setShowTimerModal(false)} className="h-11 flex-1 rounded-lg border border-[#23262C] text-sm font-semibold text-white">
+            <div className="flex gap-2">
+              <button onClick={() => setShowTimerModal(false)} className="h-10 flex-1 rounded-lg border border-[#23262C] text-xs text-white">
                 Cancelar
               </button>
-              <button onClick={saveTimerEditor} className="h-11 flex-1 rounded-lg bg-[#FFD738] text-sm font-bold text-black">
+              <button onClick={saveTimerEditor} className="h-10 flex-1 rounded-lg bg-[#FFD738] text-xs font-bold text-black">
+                Aplicar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Editor rápido de equipo */}
+      {showTeamEdit && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5 space-y-4">
+            <h2 className="text-base font-bold text-white">Editar {showTeamEdit === 'home' ? 'equipo local' : 'equipo visitante'}</h2>
+            <input
+              value={teamNameDraft}
+              onChange={(e) => setTeamNameDraft(e.target.value)}
+              placeholder="Nombre completo"
+              className="h-11 w-full rounded-lg border border-[#23262C] bg-black px-3 text-sm text-white"
+            />
+            <input
+              value={teamShortDraft}
+              maxLength={8}
+              onChange={(e) => setTeamShortDraft(e.target.value.toUpperCase())}
+              placeholder="Sigla (ej: CSDM, CAA)"
+              className="font-mono-tabular h-11 w-full rounded-lg border border-[#23262C] bg-black px-3 text-sm text-white uppercase"
+            />
+            <div className="flex gap-2">
+              <button onClick={() => setShowTeamEdit(null)} className="h-10 flex-1 rounded-lg border border-[#23262C] text-xs text-white">
+                Cancelar
+              </button>
+              <button onClick={saveTeamEditor} className="h-10 flex-1 rounded-lg bg-[#FFD738] text-xs font-bold text-black">
                 Guardar
               </button>
             </div>
@@ -1132,41 +1484,29 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         </div>
       )}
 
-      {/* Marcador remoto */}
+      {/* Modal de marcador remoto */}
       {showRemoteModal && remoteCode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-6">
+          <div className="w-full max-w-sm rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-white">Marcador remoto por red</h2>
+              <h2 className="text-base font-bold text-white">Marcador remoto Wi-Fi</h2>
               <button onClick={() => setShowRemoteModal(false)} className="text-[#9CA3AF] hover:text-white">
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <p className="mt-2 text-sm text-[#9CA3AF]">
-              Abrí este enlace en un segundo celular y usá el código de acceso para controlar el marcador en vivo:
-            </p>
-            <div className="font-mono-tabular my-4 rounded-xl border border-[#FFD738]/40 bg-black py-4 text-center text-4xl font-bold tracking-[0.25em] text-[#FFD738]">
-              {remoteCode}
+            <div className="rounded-xl border border-[#FFD738]/50 bg-black p-4 text-center">
+              <p className="text-xs text-[#9CA3AF]">Código de acceso</p>
+              <p className="font-mono-tabular mt-1 text-4xl font-bold tracking-[0.25em] text-[#FFD738]">{remoteCode}</p>
             </div>
-            <p className="break-all rounded-lg border border-[#23262C] bg-[#14161A] px-3 py-2 font-mono text-xs text-[#58A6D8]">
+            <div className="rounded-lg border border-[#23262C] bg-[#14161A] px-3 py-2 text-[11px] break-all text-[#58A6D8]">
               {remoteShareUrl}
-            </p>
-            <button
-              onClick={() => {
-                navigator.clipboard?.writeText(remoteShareUrl).catch(() => {});
-                showNotice('Enlace remoto copiado.');
-              }}
-              className="mt-4 h-11 w-full rounded-lg bg-[#FFD738] text-sm font-bold text-black"
-            >
-              Copiar enlace remoto
+            </div>
+            <button onClick={() => setShowRemoteModal(false)} className="h-10 w-full rounded-lg bg-[#FFD738] text-xs font-bold text-black">
+              Listo
             </button>
           </div>
         </div>
       )}
     </div>
   );
-}
-
-function pName(config: MatchConfig, possession: 'home' | 'away') {
-  return possession === 'home' ? config.home.shortName : config.away.shortName;
 }

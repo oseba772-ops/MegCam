@@ -46,6 +46,8 @@ class MegCamStreamController(
     private var reconnectAttempt = 0
     private var activeRecordingFile: File? = null
     private var recordingStartMs: Long = 0L
+    private var lastOverlayArgs: Triple<MatchConfig, ScoreState, Int>? = null
+    private var lastReplaySec: Int? = null
 
     fun attachPreview(openGlView: OpenGlView) {
         val camera = RtmpCamera2(openGlView, this)
@@ -92,21 +94,31 @@ class MegCamStreamController(
         sponsorIndex: Int,
         replayBannerSeconds: Int? = null
     ) {
+        lastOverlayArgs = Triple(config, state, sponsorIndex)
+        lastReplaySec = replayBannerSeconds
         val cam = rtmpCamera2 ?: return
         if (!surfaceReady) return // Evita pantalla negra o crash antes de crear la superficie OpenGL
         val bmp = overlayRenderer.renderOverlayBitmap(config, state, sponsorIndex, replayBannerSeconds)
         runCatching {
-            if (overlayFilter == null) {
-                overlayFilter = ImageObjectFilterRender().also { filter ->
+            val current = overlayFilter
+            if (current == null) {
+                val created = ImageObjectFilterRender().also { filter ->
                     filter.setImage(bmp)
                     filter.setScale(100f, 100f)
                     filter.setPosition(TranslateTo.CENTER)
-                    cam.glInterface.setFilter(filter)
                 }
+                overlayFilter = created
+                cam.glInterface.setFilter(created)
             } else {
-                overlayFilter?.setImage(bmp)
+                current.setImage(bmp)
             }
         }
+    }
+
+    private fun reapplyOverlay() {
+        val args = lastOverlayArgs ?: return
+        overlayFilter = null
+        updateOverlay(args.first, args.second, args.third, lastReplaySec)
     }
 
     fun startLiveOrRecord(
@@ -148,6 +160,7 @@ class MegCamStreamController(
         } else {
             onStatusChange(ConnectionStatus.IDLE, "Grabando localmente")
         }
+        mainHandler.postDelayed({ reapplyOverlay() }, 250L)
         return true
     }
 
@@ -266,7 +279,10 @@ class MegCamStreamController(
 
     override fun onConnectionSuccess() {
         reconnectAttempt = 0
-        mainHandler.post { onStatusChange(ConnectionStatus.LIVE, null) }
+        mainHandler.post {
+            onStatusChange(ConnectionStatus.LIVE, null)
+            reapplyOverlay()
+        }
     }
 
     override fun onConnectionFailed(reason: String) {
