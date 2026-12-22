@@ -56,10 +56,11 @@ class MegCamStreamController(
     }
 
     fun setZoom(zoomLevel: Float) {
+        val cam = rtmpCamera2 ?: return
         runCatching {
-            val event = android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_MOVE, 0f, 0f, 0)
-            rtmpCamera2?.setZoom(zoomLevel)
-            event.recycle()
+            val range = cam.zoomRange
+            val target = zoomLevel.coerceIn(range.lower, range.upper)
+            cam.setZoom(target)
         }
     }
 
