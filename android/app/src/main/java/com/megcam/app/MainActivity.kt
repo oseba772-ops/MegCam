@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.megcam.app.data.*
@@ -614,7 +616,7 @@ private fun BroadcastScreen(
                 Button(
                     onClick = {
                         if (!isLiveOrRec) {
-                            context.startService(Intent(context, BroadcastForegroundService::class.java))
+                            ContextCompat.startForegroundService(context, Intent(context, BroadcastForegroundService::class.java))
                             val endpoint = if (config.destination == StreamDestination.SOLO_GRABAR || config.rtmpUrl.isBlank()) null
                             else "${config.rtmpUrl.trimEnd('/')}/${rtmpKey}"
                             val outFile = if (config.destination == StreamDestination.SOLO_GRABAR || config.recordWhileStreaming) {
@@ -665,7 +667,7 @@ private fun GalleryScreen(
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = null, tint = MegWhite) }
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver", tint = MegWhite) }
             Text(if (highlightsOnly) "Highlights" else "Videos guardados", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MegWhite)
         }
         if (items.isEmpty()) {
@@ -717,7 +719,7 @@ private fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = null, tint = MegWhite) }
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver", tint = MegWhite) }
             Text("Ajustes", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MegWhite)
         }
         OutlinedTextField(

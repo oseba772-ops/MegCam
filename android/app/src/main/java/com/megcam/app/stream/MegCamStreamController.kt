@@ -43,7 +43,7 @@ class MegCamStreamController(
 
     fun attachPreview(openGlView: OpenGlView) {
         val camera = RtmpCamera2(openGlView, this)
-        camera.setReTries(8)
+        camera.streamClient.setReTries(8)
         rtmpCamera2 = camera
     }
 
@@ -58,7 +58,7 @@ class MegCamStreamController(
     fun setZoom(zoomLevel: Float) {
         val cam = rtmpCamera2 ?: return
         runCatching {
-            val range = cam.zoomRange
+            val range = cam.zoomRange ?: return
             val target = zoomLevel.coerceIn(range.lower, range.upper)
             cam.setZoom(target)
         }
@@ -100,7 +100,18 @@ class MegCamStreamController(
             outputFile.parentFile?.mkdirs()
             activeRecordingFile = outputFile
             recordingStartMs = System.currentTimeMillis()
-            cam.startRecord(outputFile.absolutePath)
+            val started = runCatching {
+                cam.startRecord(outputFile.absolutePath)
+                true
+            }.getOrElse {
+                onStatusChange(ConnectionStatus.ERROR, "No se pudo iniciar grabación MP4")
+                false
+            }
+            if (!started) {
+                activeRecordingFile = null
+                recordingStartMs = 0L
+                return false
+            }
         }
 
         if (!fullRtmpUrl.isNullOrBlank()) {

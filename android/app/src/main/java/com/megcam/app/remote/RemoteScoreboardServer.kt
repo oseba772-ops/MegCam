@@ -30,6 +30,7 @@ class RemoteScoreboardServer(
         return (100000 + abs(random.nextInt()) % 900000).toString()
     }
 
+    @Suppress("DEPRECATION")
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri
         val params = session.parms
@@ -203,7 +204,7 @@ class RemoteScoreboardServer(
 }
 
 @kotlinx.serialization.Serializable
-private data class RemoteSnapshot(
+internal data class RemoteSnapshot(
     val sport: String,
     val homeName: String,
     val awayName: String,
