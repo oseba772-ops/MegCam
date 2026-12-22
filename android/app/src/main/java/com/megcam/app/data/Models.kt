@@ -33,6 +33,7 @@ enum class SportType(
 
 @Serializable
 enum class ScoreboardStyle(val displayName: String) {
+    TV_AUTO("TV por deporte"),
     CLASICO("Clásico superior"),
     MINIMAL("Compacto lateral"),
     TRANSMISION("Franja inferior"),
@@ -61,7 +62,9 @@ data class PauseScreenConfig(
     val id: Int,
     val title: String,
     val subtitle: String,
-    val imageUri: String? = null
+    val imageUri: String? = null,
+    val isVideo: Boolean = false,
+    val isAdBreak: Boolean = true
 )
 
 @Serializable
@@ -69,17 +72,18 @@ data class MatchConfig(
     val sport: SportType = SportType.FUTBOL,
     val home: TeamConfig = TeamConfig(name = "Local", shortName = "LOC", colorHex = "#58A6D8"),
     val away: TeamConfig = TeamConfig(name = "Visitante", shortName = "VIS", colorHex = "#DB3D36"),
-    val scoreboardStyle: ScoreboardStyle = ScoreboardStyle.CLASICO,
+    val scoreboardStyle: ScoreboardStyle = ScoreboardStyle.TV_AUTO,
     val destination: StreamDestination = StreamDestination.SOLO_GRABAR,
     val recordWhileStreaming: Boolean = true,
     val highlightSeconds: Int = 10,
+    val muteMicOnAdBreak: Boolean = true,
     val rtmpUrl: String = "",
     val sponsorUris: List<String> = emptyList(),
     val pauseScreens: List<PauseScreenConfig> = listOf(
-        PauseScreenConfig(1, "ENTRETIEMPO", "Volvemos en instantes"),
-        PauseScreenConfig(2, "TIEMPO MUERTO", "Pausa técnica"),
-        PauseScreenConfig(3, "INICIO PRÓXIMO", "Preparando la transmisión"),
-        PauseScreenConfig(4, "FINAL DEL PARTIDO", "Gracias por acompañarnos")
+        PauseScreenConfig(1, "TANDA PUBLICITARIA", "Volvemos en instantes", isAdBreak = true),
+        PauseScreenConfig(2, "ENTRETIEMPO", "Pausa del partido", isAdBreak = true),
+        PauseScreenConfig(3, "INICIO PRÓXIMO", "Preparando la transmisión", isAdBreak = false),
+        PauseScreenConfig(4, "FINAL DEL PARTIDO", "Gracias por acompañarnos", isAdBreak = false)
     )
 )
 
@@ -96,6 +100,8 @@ data class ScoreState(
     val homeWickets: Int = 0,
     val awayWickets: Int = 0,
     val period: Int = 1,
+    val addedTimeMinutes: Int = 0,
+    val shotClockSeconds: Int = 24,
     val isTopInning: Boolean = true,
     val timerSeconds: Int = 0,
     val timerRunning: Boolean = false,

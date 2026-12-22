@@ -18,9 +18,11 @@ export type SportId =
   | 'curling'
   | 'cricket';
 
-export type ScoreboardStyleId = 'clasico' | 'minimal' | 'transmision' | 'estadio';
+export type ScoreboardStyleId = 'tv_auto' | 'clasico' | 'minimal' | 'transmision' | 'estadio';
 
 export type StreamDestinationId = 'youtube' | 'facebook' | 'twitch' | 'rtmp_propio' | 'solo_grabar';
+
+export type OverlayMediaKind = 'image' | 'video';
 
 export interface SportDefinition {
   id: SportId;
@@ -33,6 +35,8 @@ export interface SportDefinition {
   usesGames?: boolean;
   usesInnings?: boolean;
   usesWickets?: boolean;
+  usesShotClock?: boolean;
+  usesDownDistance?: boolean;
   summary: string;
 }
 
@@ -47,6 +51,7 @@ export interface TeamConfig {
   shortName: string;
   color: string;
   crestDataUrl: string | null;
+  crestMediaType?: OverlayMediaKind;
 }
 
 export interface PauseScreenConfig {
@@ -54,12 +59,15 @@ export interface PauseScreenConfig {
   title: string;
   subtitle: string;
   imageDataUrl: string | null;
+  mediaType?: OverlayMediaKind;
+  isAdBreak?: boolean;
 }
 
 export interface SponsorLogo {
   id: string;
   name: string;
   dataUrl: string;
+  mediaType?: OverlayMediaKind;
 }
 
 export interface MatchConfig {
@@ -70,6 +78,8 @@ export interface MatchConfig {
   destination: StreamDestinationId;
   recordWhileStreaming: boolean;
   highlightSeconds: 5 | 10 | 15 | 20;
+  autoSaveReplayToDevice: boolean;
+  muteMicOnAdBreak: boolean;
   rtmpUrl: string;
   sponsors: SponsorLogo[];
   pauseScreens: PauseScreenConfig[];
@@ -83,10 +93,21 @@ export interface ScoreState {
   awaySets: number;
   homeGames: number;
   awayGames: number;
+  homeFouls: number;
+  awayFouls: number;
   homeWickets: number;
   awayWickets: number;
   period: number;
+  addedTimeMinutes: number;
+  shotClockSeconds: number;
   isTopInning: boolean;
+  balls: number;
+  strikes: number;
+  outs: number;
+  bases: [boolean, boolean, boolean]; // 1B, 2B, 3B
+  down: number;
+  distance: number;
+  possession: 'home' | 'away';
   timerSeconds: number;
   timerRunning: boolean;
   activePauseId: number | null;
@@ -110,11 +131,12 @@ export const DEFAULT_DESTINATIONS: { id: StreamDestinationId; name: string; defa
   { id: 'facebook', name: 'Facebook', defaultUrl: 'rtmps://live-api-s.facebook.com:443/rtmp/', hint: 'Usá Facebook Live Producer' },
   { id: 'twitch', name: 'Twitch', defaultUrl: 'rtmp://live.twitch.tv/app/', hint: 'Clave primaria del panel de creador' },
   { id: 'rtmp_propio', name: 'RTMP propio', defaultUrl: '', hint: 'Servidor RTMP o RTMPS personalizado' },
-  { id: 'solo_grabar', name: 'Solo grabar', defaultUrl: '', hint: 'Guarda video y highlights localmente' },
+  { id: 'solo_grabar', name: 'Solo grabar', defaultUrl: '', hint: 'Guarda video y repeticiones localmente' },
 ];
 
 export const SCOREBOARD_STYLES: { id: ScoreboardStyleId; name: string; desc: string }[] = [
-  { id: 'clasico', name: 'Clásico superior', desc: 'Barra superior con escudos y cronómetro' },
+  { id: 'tv_auto', name: 'TV por deporte', desc: 'Adaptado como en TV (Fútbol, NBA, Tenis, MLB, NFL)' },
+  { id: 'clasico', name: 'Clásico superior', desc: 'Barra superior con escudos, siglas y reloj' },
   { id: 'minimal', name: 'Compacto lateral', desc: 'Bloque discreto en la esquina superior izquierda' },
   { id: 'transmision', name: 'Franja inferior', desc: 'Banda ancha estilo transmisión de TV' },
   { id: 'estadio', name: 'Alto contraste', desc: 'Números grandes pensados para exteriores' },
@@ -141,24 +163,28 @@ export const DEFAULT_MATCH_CONFIG: MatchConfig = {
     shortName: 'LOC',
     color: '#58A6D8',
     crestDataUrl: null,
+    crestMediaType: 'image',
   },
   away: {
     name: 'Visitante',
     shortName: 'VIS',
     color: '#DB3D36',
     crestDataUrl: null,
+    crestMediaType: 'image',
   },
-  scoreboardStyle: 'clasico',
+  scoreboardStyle: 'tv_auto',
   destination: 'solo_grabar',
   recordWhileStreaming: true,
   highlightSeconds: 10,
+  autoSaveReplayToDevice: true,
+  muteMicOnAdBreak: true,
   rtmpUrl: '',
   sponsors: [],
   pauseScreens: [
-    { id: 1, title: 'ENTRETIEMPO', subtitle: 'Volvemos en instantes', imageDataUrl: null },
-    { id: 2, title: 'TIEMPO MUERTO', subtitle: 'Pausa técnica en curso', imageDataUrl: null },
-    { id: 3, title: 'INICIO PRÓXIMO', subtitle: 'Preparando la transmisión', imageDataUrl: null },
-    { id: 4, title: 'FINAL DEL PARTIDO', subtitle: 'Gracias por acompañarnos', imageDataUrl: null },
+    { id: 1, title: 'TANDA PUBLICITARIA', subtitle: 'Volvemos en instantes', imageDataUrl: null, mediaType: 'image', isAdBreak: true },
+    { id: 2, title: 'ENTRETIEMPO', subtitle: 'Pausa del partido', imageDataUrl: null, mediaType: 'image', isAdBreak: true },
+    { id: 3, title: 'INICIO PRÓXIMO', subtitle: 'Preparando la transmisión', imageDataUrl: null, mediaType: 'image', isAdBreak: false },
+    { id: 4, title: 'FINAL DEL PARTIDO', subtitle: 'Gracias por acompañarnos', imageDataUrl: null, mediaType: 'image', isAdBreak: false },
   ],
   customLogoDataUrl: null,
 };

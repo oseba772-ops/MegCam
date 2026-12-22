@@ -80,6 +80,7 @@ export default function App() {
     return (
       <BroadcastScreen
         config={config}
+        onConfigChange={updateConfig}
         onMediaSaved={(item) => setRecordings((prev) => [item, ...prev])}
         onExit={() => setRoute({ name: 'home' })}
       />

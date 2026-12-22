@@ -1,15 +1,20 @@
 package com.megcam.app.stream
 
+import android.content.ContentValues
 import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import com.megcam.app.data.MatchConfig
 import com.megcam.app.data.ScoreState
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
+import com.pedro.encoder.input.video.CameraHelper
 import com.pedro.encoder.utils.gl.TranslateTo
 import com.pedro.library.rtmp.RtmpCamera2
 import com.pedro.library.view.OpenGlView
@@ -35,6 +40,7 @@ class MegCamStreamController(
     private val overlayRenderer = ScoreboardOverlayRenderer(context)
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var surfaceReady = false
     private var currentRtmpEndpoint: String? = null
     private var shouldStayLive = false
     private var reconnectAttempt = 0
@@ -47,12 +53,23 @@ class MegCamStreamController(
         rtmpCamera2 = camera
     }
 
-    fun startPreview() {
-        runCatching { rtmpCamera2?.startPreview() }
+    fun onSurfaceReady() {
+        surfaceReady = true
+        runCatching {
+            rtmpCamera2?.startPreview(CameraHelper.Facing.BACK)
+        }.onFailure {
+            runCatching { rtmpCamera2?.startPreview() }
+        }
     }
 
-    fun stopPreview() {
+    fun onSurfaceDestroyed() {
+        surfaceReady = false
+        overlayFilter = null
         runCatching { rtmpCamera2?.stopPreview() }
+    }
+
+    fun switchCamera() {
+        runCatching { rtmpCamera2?.switchCamera() }
     }
 
     fun setZoom(zoomLevel: Float) {
@@ -69,18 +86,26 @@ class MegCamStreamController(
         if (muted) cam.disableAudio() else cam.enableAudio()
     }
 
-    fun updateOverlay(config: MatchConfig, state: ScoreState, sponsorIndex: Int) {
+    fun updateOverlay(
+        config: MatchConfig,
+        state: ScoreState,
+        sponsorIndex: Int,
+        replayBannerSeconds: Int? = null
+    ) {
         val cam = rtmpCamera2 ?: return
-        val bmp = overlayRenderer.renderOverlayBitmap(config, state, sponsorIndex)
-        if (overlayFilter == null) {
-            overlayFilter = ImageObjectFilterRender().also { filter ->
-                filter.setImage(bmp)
-                filter.setScale(100f, 100f)
-                filter.setPosition(TranslateTo.CENTER)
-                cam.glInterface.setFilter(filter)
+        if (!surfaceReady) return // Evita pantalla negra o crash antes de crear la superficie OpenGL
+        val bmp = overlayRenderer.renderOverlayBitmap(config, state, sponsorIndex, replayBannerSeconds)
+        runCatching {
+            if (overlayFilter == null) {
+                overlayFilter = ImageObjectFilterRender().also { filter ->
+                    filter.setImage(bmp)
+                    filter.setScale(100f, 100f)
+                    filter.setPosition(TranslateTo.CENTER)
+                    cam.glInterface.setFilter(filter)
+                }
+            } else {
+                overlayFilter?.setImage(bmp)
             }
-        } else {
-            overlayFilter?.setImage(bmp)
         }
     }
 
@@ -115,7 +140,6 @@ class MegCamStreamController(
         }
 
         if (!fullRtmpUrl.isNullOrBlank()) {
-            // Nunca se registra la URL completa porque contiene la clave RTMP secreta.
             currentRtmpEndpoint = fullRtmpUrl
             shouldStayLive = true
             reconnectAttempt = 0
@@ -156,10 +180,27 @@ class MegCamStreamController(
                 trimMp4Segment(source, destinationFile, startUs)
             }.getOrDefault(false)
             if (ok) {
+                exportToDeviceGallery(destinationFile)
                 mainHandler.post { onHighlightSaved(destinationFile, seconds * 1000L) }
             }
         }.start()
         return true
+    }
+
+    private fun exportToDeviceGallery(mp4File: File) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, mp4File.name)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/MegCam")
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            resolver.openOutputStream(uri)?.use { out ->
+                mp4File.inputStream().use { inp -> inp.copyTo(out) }
+            }
+        }
     }
 
     private fun trimMp4Segment(input: File, output: File, startUs: Long): Boolean {
@@ -239,11 +280,8 @@ class MegCamStreamController(
 
     override fun onDisconnect() {
         mainHandler.post {
-            if (shouldStayLive) {
-                scheduleReconnect()
-            } else {
-                onStatusChange(ConnectionStatus.IDLE, null)
-            }
+            if (shouldStayLive) scheduleReconnect()
+            else onStatusChange(ConnectionStatus.IDLE, null)
         }
     }
 

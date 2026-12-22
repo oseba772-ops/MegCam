@@ -8,7 +8,7 @@ import {
   TEAM_COLOR_PRESETS,
 } from '../types/megcam';
 import { createInitialScoreState, getSportById, SPORTS_LIST } from '../data/sports';
-import { drawBroadcastFrame, readFileAsDataUrl } from '../lib/overlayCanvas';
+import { detectMediaKind, drawBroadcastFrame, readFileAsDataUrl } from '../lib/overlayCanvas';
 
 interface WizardScreenProps {
   config: MatchConfig;
@@ -21,10 +21,12 @@ interface WizardScreenProps {
 
 const STEP_TITLES = [
   'Elegí el deporte',
-  'Equipos y marcador',
-  'Destino y grabación',
-  'RTMP, patrocinadores y pausas',
+  'Equipos y marcador TV',
+  'Destino y repeticiones',
+  'RTMP, patrocinadores y tandas',
 ];
+
+const MEDIA_ACCEPT = 'image/png,image/jpeg,image/webp,video/mp4,video/webm,image/*,video/*';
 
 export function WizardScreen({
   config,
@@ -56,13 +58,22 @@ export function WizardScreen({
 
     const previewState = {
       ...createInitialScoreState(config.sportId),
-      homeScore: config.sportId === 'basquet' ? 24 : config.sportId === 'cricket' ? 48 : 2,
-      awayScore: config.sportId === 'basquet' ? 21 : config.sportId === 'cricket' ? 36 : 1,
+      homeScore: config.sportId === 'basquet' ? 84 : config.sportId === 'cricket' ? 48 : 2,
+      awayScore: config.sportId === 'basquet' ? 79 : config.sportId === 'cricket' ? 36 : 1,
       homeSets: 1,
       awaySets: 0,
+      homeGames: 4,
+      awayGames: 3,
+      homeFouls: 3,
+      awayFouls: 2,
+      addedTimeMinutes: config.sportId === 'futbol' ? 3 : 0,
+      bases: [true, false, true] as [boolean, boolean, boolean],
+      balls: 2,
+      strikes: 1,
+      outs: 1,
       tennisHomePoint: 2,
       tennisAwayPoint: 1,
-      timerSeconds: 742,
+      timerSeconds: config.sportId === 'futbol' ? 2712 : 412,
     };
 
     let rafId = 0;
@@ -77,10 +88,11 @@ export function WizardScreen({
   async function handleCrestUpload(isHome: boolean, file: File | undefined) {
     if (!file) return;
     const dataUrl = await readFileAsDataUrl(file);
+    const kind = detectMediaKind(file);
     if (isHome) {
-      onConfigChange({ ...config, home: { ...config.home, crestDataUrl: dataUrl } });
+      onConfigChange({ ...config, home: { ...config.home, crestDataUrl: dataUrl, crestMediaType: kind } });
     } else {
-      onConfigChange({ ...config, away: { ...config.away, crestDataUrl: dataUrl } });
+      onConfigChange({ ...config, away: { ...config.away, crestDataUrl: dataUrl, crestMediaType: kind } });
     }
   }
 
@@ -92,17 +104,20 @@ export function WizardScreen({
     for (let i = 0; i < Math.min(remaining, files.length); i++) {
       const f = files[i];
       const dataUrl = await readFileAsDataUrl(f);
-      added.push({ id: `${Date.now()}_${i}`, name: f.name, dataUrl });
+      added.push({ id: `${Date.now()}_${i}`, name: f.name, dataUrl, mediaType: detectMediaKind(f) });
     }
     onConfigChange({ ...config, sponsors: [...config.sponsors, ...added].slice(0, 6) });
   }
 
-  async function handlePauseImageUpload(pauseId: number, file: File | undefined) {
+  async function handlePauseMediaUpload(pauseId: number, file: File | undefined) {
     if (!file) return;
     const dataUrl = await readFileAsDataUrl(file);
+    const mediaType = detectMediaKind(file);
     onConfigChange({
       ...config,
-      pauseScreens: config.pauseScreens.map((p) => (p.id === pauseId ? { ...p, imageDataUrl: dataUrl } : p)),
+      pauseScreens: config.pauseScreens.map((p) =>
+        p.id === pauseId ? { ...p, imageDataUrl: dataUrl, mediaType } : p
+      ),
     });
   }
 
@@ -153,11 +168,10 @@ export function WizardScreen({
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
-        {/* PASO 1: 18 DEPORTES */}
         {step === 1 && (
           <div>
             <p className="mb-5 text-sm text-[#A0A7B4]">
-              Cada deporte aplica automáticamente sus reglas reales de puntaje, sets, cuartos, tiempos o innings.
+              Cada deporte aplica automáticamente sus reglas reales de puntaje y su diseño de marcador televisivo.
             </p>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
               {SPORTS_LIST.map((sport) => {
@@ -186,11 +200,9 @@ export function WizardScreen({
           </div>
         )}
 
-        {/* PASO 2: EQUIPOS, ESCUDOS, ESTILO Y VISTA PREVIA */}
         {step === 2 && (
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-            <div className="space-y-6 lg:col-span-6">
-              {/* Equipo Local */}
+            <div className="space-y-5 lg:col-span-6">
               <div className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5 space-y-4">
                 <h2 className="text-base font-semibold text-white">Equipo local</h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -235,10 +247,10 @@ export function WizardScreen({
                   </div>
                   <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-[#23262C] bg-[#14161A] px-3 text-xs font-semibold text-white hover:border-[#58A6D8]">
                     <Upload className="h-3.5 w-3.5 text-[#58A6D8]" />
-                    {config.home.crestDataUrl ? 'Cambiar escudo' : 'Subir escudo'}
+                    {config.home.crestDataUrl ? 'Cambiar PNG/JPG/Video' : 'Escudo PNG/JPG/Video'}
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={MEDIA_ACCEPT}
                       className="hidden"
                       onChange={(e) => handleCrestUpload(true, e.target.files?.[0])}
                     />
@@ -246,7 +258,6 @@ export function WizardScreen({
                 </div>
               </div>
 
-              {/* Equipo Visitante */}
               <div className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5 space-y-4">
                 <h2 className="text-base font-semibold text-white">Equipo visitante</h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -291,10 +302,10 @@ export function WizardScreen({
                   </div>
                   <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-[#23262C] bg-[#14161A] px-3 text-xs font-semibold text-white hover:border-[#DB3D36]">
                     <Upload className="h-3.5 w-3.5 text-[#DB3D36]" />
-                    {config.away.crestDataUrl ? 'Cambiar escudo' : 'Subir escudo'}
+                    {config.away.crestDataUrl ? 'Cambiar PNG/JPG/Video' : 'Escudo PNG/JPG/Video'}
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={MEDIA_ACCEPT}
                       className="hidden"
                       onChange={(e) => handleCrestUpload(false, e.target.files?.[0])}
                     />
@@ -302,20 +313,19 @@ export function WizardScreen({
                 </div>
               </div>
 
-              {/* Estilos de marcador */}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {SCOREBOARD_STYLES.map((st) => {
                   const selected = config.scoreboardStyle === st.id;
                   return (
                     <button
                       key={st.id}
                       onClick={() => onConfigChange({ ...config, scoreboardStyle: st.id })}
-                      className={`rounded-xl border p-4 text-left transition-colors ${
+                      className={`rounded-xl border p-3.5 text-left transition-colors ${
                         selected ? 'border-[#FFD738] bg-[#14161A]' : 'border-[#23262C] bg-[#0C0D0F] hover:border-white/40'
                       }`}
                     >
                       <p className={`text-sm font-semibold ${selected ? 'text-[#FFD738]' : 'text-white'}`}>{st.name}</p>
-                      <p className="mt-1 text-xs text-[#9CA3AF]">{st.desc}</p>
+                      <p className="mt-0.5 text-xs text-[#9CA3AF]">{st.desc}</p>
                     </button>
                   );
                 })}
@@ -324,7 +334,7 @@ export function WizardScreen({
 
             <div className="lg:col-span-6 space-y-3">
               <p className="text-xs font-medium text-[#9CA3AF]">
-                Vista previa real incrustada · {currentSport.name}
+                Vista previa TV incrustada · {currentSport.name}
               </p>
               <div className="overflow-hidden rounded-2xl border border-[#23262C] bg-black">
                 <canvas ref={previewCanvasRef} width={1280} height={720} className="block w-full h-auto" />
@@ -333,7 +343,6 @@ export function WizardScreen({
           </div>
         )}
 
-        {/* PASO 3: DESTINO, GRABAR MIENTRAS TRANSMITE, HIGHLIGHT */}
         {step === 3 && (
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
             <div className="space-y-3 lg:col-span-7">
@@ -366,14 +375,12 @@ export function WizardScreen({
               })}
             </div>
 
-            <div className="space-y-6 lg:col-span-5">
-              <div className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5">
+            <div className="space-y-5 lg:col-span-5">
+              <div className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5 space-y-4">
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <h3 className="text-base font-semibold text-white">Grabar mientras transmite</h3>
-                    <p className="mt-1 text-xs text-[#9CA3AF]">
-                      Guarda copia local en la galería con marcador incrustado.
-                    </p>
+                    <p className="mt-0.5 text-xs text-[#9CA3AF]">Copia local con marcador incrustado.</p>
                   </div>
                   <button
                     type="button"
@@ -393,12 +400,60 @@ export function WizardScreen({
                     />
                   </button>
                 </div>
+
+                <div className="flex items-center justify-between gap-4 border-t border-[#23262C] pt-4">
+                  <div>
+                    <h3 className="text-base font-semibold text-white">Silenciar micrófono en tanda</h3>
+                    <p className="mt-0.5 text-xs text-[#9CA3AF]">Corta el audio al mostrar una publicidad.</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={config.muteMicOnAdBreak}
+                    onClick={() =>
+                      onConfigChange({ ...config, muteMicOnAdBreak: !config.muteMicOnAdBreak })
+                    }
+                    className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
+                      config.muteMicOnAdBreak ? 'bg-[#6AAC6F]' : 'bg-[#23262C]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-transform ${
+                        config.muteMicOnAdBreak ? 'left-6' : 'left-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 border-t border-[#23262C] pt-4">
+                  <div>
+                    <h3 className="text-base font-semibold text-white">Descargar repeticiones</h3>
+                    <p className="mt-0.5 text-xs text-[#9CA3AF]">Guarda cada clip directo en tu dispositivo.</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={config.autoSaveReplayToDevice}
+                    onClick={() =>
+                      onConfigChange({ ...config, autoSaveReplayToDevice: !config.autoSaveReplayToDevice })
+                    }
+                    className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
+                      config.autoSaveReplayToDevice ? 'bg-[#6AAC6F]' : 'bg-[#23262C]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-transform ${
+                        config.autoSaveReplayToDevice ? 'left-6' : 'left-1'
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
 
               <div className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5">
-                <h3 className="text-base font-semibold text-white">Duración de highlight</h3>
+                <h3 className="text-base font-semibold text-white">Duración predeterminada de repetición</h3>
                 <p className="mt-1 text-xs text-[#9CA3AF]">
-                  Cantidad de segundos previos que se recortan al tocar Guardar highlight.
+                  En la transmisión también podés elegir al instante entre 5, 10 o 15 s.
                 </p>
                 <div className="mt-4 grid grid-cols-4 gap-2">
                   {([5, 10, 15, 20] as const).map((sec) => {
@@ -421,7 +476,6 @@ export function WizardScreen({
           </div>
         )}
 
-        {/* PASO 4: RTMP, HASTA 6 PATROCINADORES Y 4 PANTALLAS DE PAUSA */}
         {step === 4 && (
           <div className="space-y-8">
             {config.destination !== 'solo_grabar' ? (
@@ -438,7 +492,7 @@ export function WizardScreen({
                     />
                   </div>
                   <div>
-                    <label className="mb-1.5 block text-xs text-[#9CA3AF]">Clave de transmisión (se cifra AES-256)</label>
+                    <label className="mb-1.5 block text-xs text-[#9CA3AF]">Clave de transmisión (cifrada AES-256)</label>
                     <input
                       type="password"
                       value={rtmpKeyDraft}
@@ -449,9 +503,6 @@ export function WizardScreen({
                     />
                   </div>
                 </div>
-                <p className="text-xs text-[#58A6D8]">
-                  Nota: el navegador web no permite emitir RTMP directo por TCP; usá la clave aquí para sincronizarla con tu configuración y el proyecto Android APK usa RootEncoder para emitir RTMP real.
-                </p>
               </div>
             ) : (
               <div className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] px-6 py-4 text-sm text-[#9CA3AF]">
@@ -459,22 +510,21 @@ export function WizardScreen({
               </div>
             )}
 
-            {/* Hasta 6 patrocinadores */}
             <div className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-semibold text-white">Logos de patrocinadores ({config.sponsors.length}/6)</h2>
+                  <h2 className="text-base font-semibold text-white">Patrocinadores ({config.sponsors.length}/6)</h2>
                   <p className="mt-0.5 text-xs text-[#9CA3AF]">
-                    Rotan automáticamente en la esquina superior derecha del video transmitido y grabado.
+                    Soporta PNG, JPG, WebP y videos cortos MP4/WebM en rotación automática.
                   </p>
                 </div>
                 {config.sponsors.length < 6 && (
                   <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-[#58A6D8] px-4 text-xs font-bold text-black hover:bg-[#71b8e6]">
                     <ImagePlus className="h-4 w-4" />
-                    Agregar logos
+                    Agregar PNG/JPG/Video
                     <input
                       type="file"
-                      accept="image/*"
+                      accept={MEDIA_ACCEPT}
                       multiple
                       className="hidden"
                       onChange={(e) => handleSponsorUpload(e.target.files)}
@@ -486,8 +536,12 @@ export function WizardScreen({
               {config.sponsors.length > 0 && (
                 <div className="mt-4 grid grid-cols-3 gap-3 sm:grid-cols-6">
                   {config.sponsors.map((sp) => (
-                    <div key={sp.id} className="relative flex aspect-video items-center justify-center rounded-lg border border-[#23262C] bg-black p-2">
-                      <img src={sp.dataUrl} alt={sp.name} className="max-h-full max-w-full object-contain" />
+                    <div key={sp.id} className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-[#23262C] bg-black p-1">
+                      {sp.mediaType === 'video' ? (
+                        <video src={sp.dataUrl} muted loop autoPlay playsInline className="max-h-full max-w-full object-contain" />
+                      ) : (
+                        <img src={sp.dataUrl} alt={sp.name} className="max-h-full max-w-full object-contain" />
+                      )}
                       <button
                         onClick={() =>
                           onConfigChange({
@@ -495,7 +549,7 @@ export function WizardScreen({
                             sponsors: config.sponsors.filter((item) => item.id !== sp.id),
                           })
                         }
-                        className="absolute -right-1.5 -top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[#DB3D36] text-white"
+                        className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-[#DB3D36] text-white"
                         aria-label="Quitar patrocinador"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -506,27 +560,46 @@ export function WizardScreen({
               )}
             </div>
 
-            {/* 4 Pantallas de pausa */}
             <div className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-6">
-              <h2 className="text-base font-semibold text-white">Pantallas de pausa (4 disponibles)</h2>
+              <h2 className="text-base font-semibold text-white">Tandas publicitarias y pausas (4 disponibles)</h2>
               <p className="mt-0.5 text-xs text-[#9CA3AF]">
-                Se incrustan a pantalla completa durante entretenimientos, tiempos muertos o problemas técnicos.
+                Subí imágenes PNG/JPG o videos MP4/WebM. Al activar una tanda publicitaria, el micrófono se silencia automáticamente.
               </p>
               <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
                 {config.pauseScreens.map((ps) => (
-                  <div key={ps.id} className="rounded-xl border border-[#23262C] bg-[#14161A] p-4 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[#FFD738]">Pausa {ps.id}</span>
-                      <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[#23262C] bg-black px-2.5 text-[11px] font-medium text-white hover:border-[#58A6D8]">
-                        <Upload className="h-3 w-3" />
-                        {ps.imageDataUrl ? 'Cambiar fondo' : 'Subir imagen'}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => handlePauseImageUpload(ps.id, e.target.files?.[0])}
-                        />
-                      </label>
+                  <div key={ps.id} className="rounded-xl border border-[#23262C] bg-[#14161A] p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#FFD738]">
+                        Pausa {ps.id} {ps.mediaType === 'video' ? '· Video' : ps.imageDataUrl ? '· Imagen' : ''}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[#23262C] bg-black px-2.5 text-[11px] font-medium text-white hover:border-[#58A6D8]">
+                          <Upload className="h-3 w-3" />
+                          {ps.imageDataUrl ? 'Cambiar archivo' : 'Subir PNG/JPG/Video'}
+                          <input
+                            type="file"
+                            accept={MEDIA_ACCEPT}
+                            className="hidden"
+                            onChange={(e) => handlePauseMediaUpload(ps.id, e.target.files?.[0])}
+                          />
+                        </label>
+                        {ps.imageDataUrl && (
+                          <button
+                            onClick={() =>
+                              onConfigChange({
+                                ...config,
+                                pauseScreens: config.pauseScreens.map((p) =>
+                                  p.id === ps.id ? { ...p, imageDataUrl: null, mediaType: 'image' } : p
+                                ),
+                              })
+                            }
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-[#23262C] text-[#DB3D36]"
+                            aria-label="Quitar archivo"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <input
                       value={ps.title}
@@ -538,6 +611,7 @@ export function WizardScreen({
                           ),
                         })
                       }
+                      placeholder="Título (opcional si el video ya tiene texto)"
                       className="h-9 w-full rounded-md border border-[#23262C] bg-black px-2.5 text-sm font-semibold text-white"
                     />
                     <input
@@ -550,8 +624,25 @@ export function WizardScreen({
                           ),
                         })
                       }
+                      placeholder="Subtítulo"
                       className="h-9 w-full rounded-md border border-[#23262C] bg-black px-2.5 text-xs text-[#D1D5DB]"
                     />
+                    <label className="flex items-center gap-2 text-xs text-[#A0A7B4] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ps.isAdBreak ?? true}
+                        onChange={(e) =>
+                          onConfigChange({
+                            ...config,
+                            pauseScreens: config.pauseScreens.map((p) =>
+                              p.id === ps.id ? { ...p, isAdBreak: e.target.checked } : p
+                            ),
+                          })
+                        }
+                        className="accent-[#FFD738]"
+                      />
+                      Silenciar micrófono automáticamente al mostrar esta tanda
+                    </label>
                   </div>
                 ))}
               </div>
