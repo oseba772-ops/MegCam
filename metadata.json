@@ -1,0 +1,6 @@
+{
+  "name": "MegCam",
+  "description": "Transmisión y grabación de deportes en vivo con marcador incrustado, 18 deportes, patrocinadores, pausas, highlights y control remoto por Wi-Fi, más el proyecto Android nativo Kotlin/Compose.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

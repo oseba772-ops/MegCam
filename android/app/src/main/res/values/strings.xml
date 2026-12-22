@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MegCam</string>
+    <string name="notif_channel_broadcast">Transmisión en vivo</string>
+    <string name="notif_title_broadcast">MegCam en transmisión</string>
+    <string name="notif_text_broadcast">Manteniendo cámara, audio y marcador activos</string>
+</resources>

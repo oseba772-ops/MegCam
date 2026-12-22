@@ -1,0 +1,244 @@
+package com.megcam.app.stream
+
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.Handler
+import android.os.Looper
+import com.megcam.app.data.MatchConfig
+import com.megcam.app.data.ScoreState
+import com.pedro.common.ConnectChecker
+import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
+import com.pedro.encoder.utils.gl.TranslateTo
+import com.pedro.library.rtmp.RtmpCamera2
+import com.pedro.library.view.OpenGlView
+import java.io.File
+import java.nio.ByteBuffer
+
+enum class ConnectionStatus(val label: String) {
+    IDLE("Listo"),
+    CONNECTING("Conectando"),
+    LIVE("En vivo"),
+    RECONNECTING("Reconectando"),
+    ERROR("Sin conexión")
+}
+
+class MegCamStreamController(
+    private val context: Context,
+    private val onStatusChange: (ConnectionStatus, String?) -> Unit,
+    private val onHighlightSaved: (File, Long) -> Unit
+) : ConnectChecker {
+
+    private var rtmpCamera2: RtmpCamera2? = null
+    private var overlayFilter: ImageObjectFilterRender? = null
+    private val overlayRenderer = ScoreboardOverlayRenderer(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var currentRtmpEndpoint: String? = null
+    private var shouldStayLive = false
+    private var reconnectAttempt = 0
+    private var activeRecordingFile: File? = null
+    private var recordingStartMs: Long = 0L
+
+    fun attachPreview(openGlView: OpenGlView) {
+        val camera = RtmpCamera2(openGlView, this)
+        camera.setReTries(8)
+        rtmpCamera2 = camera
+    }
+
+    fun startPreview() {
+        runCatching { rtmpCamera2?.startPreview() }
+    }
+
+    fun stopPreview() {
+        runCatching { rtmpCamera2?.stopPreview() }
+    }
+
+    fun setZoom(zoomLevel: Float) {
+        runCatching {
+            val event = android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_MOVE, 0f, 0f, 0)
+            rtmpCamera2?.setZoom(zoomLevel)
+            event.recycle()
+        }
+    }
+
+    fun setAudioMuted(muted: Boolean) {
+        val cam = rtmpCamera2 ?: return
+        if (muted) cam.disableAudio() else cam.enableAudio()
+    }
+
+    fun updateOverlay(config: MatchConfig, state: ScoreState, sponsorIndex: Int) {
+        val cam = rtmpCamera2 ?: return
+        val bmp = overlayRenderer.renderOverlayBitmap(config, state, sponsorIndex)
+        if (overlayFilter == null) {
+            overlayFilter = ImageObjectFilterRender().also { filter ->
+                filter.setImage(bmp)
+                filter.setScale(100f, 100f)
+                filter.setPosition(TranslateTo.CENTER)
+                cam.glInterface.setFilter(filter)
+            }
+        } else {
+            overlayFilter?.setImage(bmp)
+        }
+    }
+
+    fun startLiveOrRecord(
+        fullRtmpUrl: String?,
+        recordLocally: Boolean,
+        outputFile: File?
+    ): Boolean {
+        val cam = rtmpCamera2 ?: return false
+        val prepared = cam.prepareAudio() && cam.prepareVideo(1280, 720, 30, 2800 * 1024, 0)
+        if (!prepared) {
+            onStatusChange(ConnectionStatus.ERROR, "No se pudo preparar cámara o audio")
+            return false
+        }
+
+        if (recordLocally && outputFile != null) {
+            outputFile.parentFile?.mkdirs()
+            activeRecordingFile = outputFile
+            recordingStartMs = System.currentTimeMillis()
+            cam.startRecord(outputFile.absolutePath)
+        }
+
+        if (!fullRtmpUrl.isNullOrBlank()) {
+            // Nunca se registra la URL completa porque contiene la clave RTMP secreta.
+            currentRtmpEndpoint = fullRtmpUrl
+            shouldStayLive = true
+            reconnectAttempt = 0
+            onStatusChange(ConnectionStatus.CONNECTING, null)
+            cam.startStream(fullRtmpUrl)
+        } else {
+            onStatusChange(ConnectionStatus.IDLE, "Grabando localmente")
+        }
+        return true
+    }
+
+    fun stopAll(): Pair<File?, Long> {
+        shouldStayLive = false
+        currentRtmpEndpoint = null
+        mainHandler.removeCallbacksAndMessages(null)
+        val cam = rtmpCamera2
+        if (cam != null) {
+            if (cam.isStreaming) cam.stopStream()
+            if (cam.isRecording) cam.stopRecord()
+        }
+        val file = activeRecordingFile
+        val duration = if (recordingStartMs > 0L) System.currentTimeMillis() - recordingStartMs else 0L
+        activeRecordingFile = null
+        recordingStartMs = 0L
+        onStatusChange(ConnectionStatus.IDLE, null)
+        return file to duration
+    }
+
+    fun saveHighlightClip(seconds: Int, destinationFile: File): Boolean {
+        val source = activeRecordingFile ?: return false
+        if (!source.exists()) return false
+        val durationMs = (System.currentTimeMillis() - recordingStartMs).coerceAtLeast(1000L)
+        val startUs = ((durationMs - seconds * 1000L).coerceAtLeast(0L)) * 1000L
+        destinationFile.parentFile?.mkdirs()
+
+        Thread {
+            val ok = runCatching {
+                trimMp4Segment(source, destinationFile, startUs)
+            }.getOrDefault(false)
+            if (ok) {
+                mainHandler.post { onHighlightSaved(destinationFile, seconds * 1000L) }
+            }
+        }.start()
+        return true
+    }
+
+    private fun trimMp4Segment(input: File, output: File, startUs: Long): Boolean {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(input.absolutePath)
+        val muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val trackMap = mutableMapOf<Int, Int>()
+        var maxBufferSize = 256 * 1024
+
+        for (i in 0 until extractor.trackCount) {
+            val format = extractor.getTrackFormat(i)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                extractor.selectTrack(i)
+                trackMap[i] = muxer.addTrack(format)
+                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    maxBufferSize = maxOf(maxBufferSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
+                }
+            }
+        }
+        if (trackMap.isEmpty()) {
+            extractor.release()
+            muxer.release()
+            return false
+        }
+        muxer.start()
+        extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val buffer = ByteBuffer.allocate(maxBufferSize)
+        val info = android.media.MediaCodec.BufferInfo()
+        while (true) {
+            val sampleSize = extractor.readSampleData(buffer, 0)
+            if (sampleSize < 0) break
+            info.offset = 0
+            info.size = sampleSize
+            info.presentationTimeUs = extractor.sampleTime
+            info.flags = extractor.sampleFlags
+            val trackIndex = trackMap[extractor.sampleTrackIndex] ?: continue
+            muxer.writeSampleData(trackIndex, buffer, info)
+            extractor.advance()
+        }
+        muxer.stop()
+        muxer.release()
+        extractor.release()
+        return true
+    }
+
+    private fun scheduleReconnect() {
+        val url = currentRtmpEndpoint ?: return
+        if (!shouldStayLive) return
+        reconnectAttempt += 1
+        val delayMs = (reconnectAttempt * 2500L).coerceAtMost(15000L)
+        onStatusChange(ConnectionStatus.RECONNECTING, "Reintento $reconnectAttempt")
+        mainHandler.postDelayed({
+            if (shouldStayLive && rtmpCamera2?.isStreaming == false) {
+                rtmpCamera2?.startStream(url)
+            }
+        }, delayMs)
+    }
+
+    override fun onConnectionStarted(url: String) {
+        mainHandler.post { onStatusChange(ConnectionStatus.CONNECTING, null) }
+    }
+
+    override fun onConnectionSuccess() {
+        reconnectAttempt = 0
+        mainHandler.post { onStatusChange(ConnectionStatus.LIVE, null) }
+    }
+
+    override fun onConnectionFailed(reason: String) {
+        mainHandler.post {
+            onStatusChange(ConnectionStatus.ERROR, "Error de conexión")
+            scheduleReconnect()
+        }
+    }
+
+    override fun onNewBitrate(bitrate: Long) {}
+
+    override fun onDisconnect() {
+        mainHandler.post {
+            if (shouldStayLive) {
+                scheduleReconnect()
+            } else {
+                onStatusChange(ConnectionStatus.IDLE, null)
+            }
+        }
+    }
+
+    override fun onAuthError() {
+        shouldStayLive = false
+        mainHandler.post { onStatusChange(ConnectionStatus.ERROR, "Clave RTMP rechazada") }
+    }
+
+    override fun onAuthSuccess() {}
+}

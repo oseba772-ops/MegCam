@@ -1,0 +1,31 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Fondo circular sutil de obturador -->
+    <path
+        android:fillColor="#FFD738"
+        android:pathData="M54,28 A26,26 0 1,0 54,80 A26,26 0 1,0 54,28 Z M54,36 A18,18 0 1,1 54,72 A18,18 0 1,1 54,36 Z" />
+    <!-- Arcos de transmisión en vivo -->
+    <path
+        android:strokeColor="#58A6D8"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M43,23 Q54,15 65,23" />
+    <path
+        android:strokeColor="#58A6D8"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M37,18 Q54,7 71,18" />
+    <!-- Letra M estilizada MegCam -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,73 L33,39 L40,39 L54,55 L68,39 L75,39 L75,73 L68,73 L68,50 L54,66 L40,50 L40,73 Z" />
+    <!-- Punto REC -->
+    <path
+        android:fillColor="#DB3D36"
+        android:pathData="M79,36 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+</vector>

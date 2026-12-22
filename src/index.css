@@ -1,0 +1,92 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-meg-black: #000000;
+  --color-meg-surface: #0c0d0f;
+  --color-meg-elevated: #14161a;
+  --color-meg-border: #23262c;
+  --color-meg-yellow: #FFD738;
+  --color-meg-blue: #58A6D8;
+  --color-meg-red: #DB3D36;
+  --color-meg-green: #6AAC6F;
+  --font-display: "Barlow Condensed", sans-serif;
+  --font-sans: "Plus Jakarta Sans", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #000000;
+    color: #ffffff;
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled),
+  input[type="range"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid #FFD738;
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars for dark studio */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #000000;
+}
+::-webkit-scrollbar-thumb {
+  background: #23262c;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3a3f4a;
+}
+
+/* Range input styled for MegCam broadcast controls */
+input[type="range"].meg-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: #23262c;
+  border-radius: 2px;
+}
+input[type="range"].meg-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #FFD738;
+  border: 2px solid #000000;
+}
+input[type="range"].meg-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #FFD738;
+  border: 2px solid #000000;
+}

@@ -1,0 +1,3 @@
+-keep class com.pedro.** { *; }
+-keep class fi.iki.elonen.** { *; }
+-keepclassmembers class com.megcam.app.data.** { *; }
