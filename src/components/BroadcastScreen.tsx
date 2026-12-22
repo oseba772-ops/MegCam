@@ -846,6 +846,8 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
                   onClick={() => {
                     setIsFullscreen(true);
                     document.documentElement.requestFullscreen?.().catch(() => {});
+                    const o = screen.orientation as ScreenOrientation & { lock?: (mode: string) => Promise<void> };
+                    o?.lock?.('landscape')?.catch(() => {});
                   }}
                   className="absolute right-2 top-2 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/25 bg-black/75 text-white hover:border-[#FFD738]"
                   aria-label="Pantalla completa"

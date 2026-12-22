@@ -134,16 +134,18 @@ class MainActivity : ComponentActivity() {
 
     private fun applyImmersiveMode(enabled: Boolean) {
         isBroadcastModeActive = enabled
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        if (enabled) {
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            WindowCompat.setDecorFitsSystemWindows(window, true)
-            controller.show(WindowInsetsCompat.Type.systemBars())
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        runCatching {
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            if (enabled) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                WindowCompat.setDecorFitsSystemWindows(window, true)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
         }
     }
 
@@ -164,10 +166,12 @@ class MainActivity : ComponentActivity() {
                 MegCamRootApp(
                     prefs = prefs,
                     onOrientationChange = { landscape ->
-                        requestedOrientation = if (landscape) {
-                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                        } else {
-                            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        runCatching {
+                            requestedOrientation = if (landscape) {
+                                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                            } else {
+                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            }
                         }
                         applyImmersiveMode(landscape)
                     }
@@ -1076,6 +1080,8 @@ private fun BroadcastScreen(
     val actionButtons = remember(config.sport) { SportsRules.actionButtonsFor(config.sport) }
     val activePause = config.pauseScreens.firstOrNull { it.id == scoreState.activePauseScreenId }
 
+    val isLandscapeReady = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -1084,7 +1090,7 @@ private fun BroadcastScreen(
         val previewW = if (isFullscreen) maxWidth else maxWidth * 0.42f
         val previewH = if (isFullscreen) maxHeight else (previewW * 9f / 16f).coerceAtMost(maxHeight * 0.46f)
 
-        // Superficie de cámara OpenGlView siempre montada en la misma posición del árbol (evita pantalla negra al expandir/minimizar)
+        // Superficie de cámara OpenGlView siempre montada en horizontal fija (evita crash/pantalla negra al rotar o expandir)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1093,7 +1099,7 @@ private fun BroadcastScreen(
                 .background(Color.Black)
                 .border(if (isFullscreen) 0.dp else 1.dp, if (isFullscreen) Color.Transparent else MegBorder)
         ) {
-            if (hasPermissions) {
+            if (hasPermissions && isLandscapeReady) {
                 AndroidView(
                     factory = { ctx ->
                         OpenGlView(ctx).also { view ->
@@ -1105,7 +1111,7 @@ private fun BroadcastScreen(
                                 }
 
                                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                    streamController.syncDisplayRotation()
+                                    // No reiniciar cámara ni llamar GL recursivamente en surfaceChanged
                                 }
 
                                 override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -1116,6 +1122,10 @@ private fun BroadcastScreen(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (hasPermissions) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Fijando horizontal…", color = MegYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             } else {
                 Column(
                     modifier = Modifier.align(Alignment.Center).padding(8.dp),
@@ -1554,7 +1564,9 @@ private fun BroadcastScreen(
                     IconButton(
                         onClick = {
                             if (!isLiveOrRec) {
-                                ContextCompat.startForegroundService(context, Intent(context, BroadcastForegroundService::class.java))
+                                runCatching {
+                                    ContextCompat.startForegroundService(context, Intent(context, BroadcastForegroundService::class.java))
+                                }
                                 val endpoint = if (config.destination == StreamDestination.SOLO_GRABAR || config.rtmpUrl.isBlank()) null
                                 else "${config.rtmpUrl.trimEnd('/')}/$rtmpKey"
                                 val outFile = if (config.destination == StreamDestination.SOLO_GRABAR || config.recordWhileStreaming) {

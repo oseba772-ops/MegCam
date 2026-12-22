@@ -11,12 +11,8 @@ import java.io.File
 class ScoreboardOverlayRenderer(private val context: Context) {
     private val width = 1280
     private val height = 720
-    private val outputWidth = 1920
-    private val outputHeight = 1080
-    private val bitmapBuffers = Array(2) {
-        Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
-    }
-    private var bufferIndex = 0
+    private var outputWidth = 1920
+    private var outputHeight = 1080
     private val bitmapCache = mutableMapOf<String, Bitmap>()
     private val appLogoBitmap: Bitmap? by lazy {
         val opts = BitmapFactory.Options().apply {
@@ -26,15 +22,28 @@ class ScoreboardOverlayRenderer(private val context: Context) {
         runCatching { BitmapFactory.decodeResource(context.resources, R.drawable.megcam_logo, opts) }.getOrNull()
     }
 
+    private fun allocateSafeOverlayBitmap(): Bitmap {
+        val am = context.getSystemService(android.app.ActivityManager::class.java)
+        if (am?.isLowRamDevice == true) {
+            outputWidth = 1280
+            outputHeight = 720
+        }
+        return try {
+            Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            outputWidth = 1280
+            outputHeight = 720
+            Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
+        }
+    }
+
     fun renderOverlayBitmap(
         config: MatchConfig,
         state: ScoreState,
         sponsorIndex: Int,
         replayBannerSeconds: Int? = null
     ): Bitmap {
-        val bitmap = bitmapBuffers[bufferIndex]
-        bufferIndex = (bufferIndex + 1) % bitmapBuffers.size
-        bitmap.eraseColor(Color.TRANSPARENT)
+        val bitmap = allocateSafeOverlayBitmap()
         val canvas = Canvas(bitmap)
         canvas.save()
         canvas.scale(outputWidth.toFloat() / width.toFloat(), outputHeight.toFloat() / height.toFloat())

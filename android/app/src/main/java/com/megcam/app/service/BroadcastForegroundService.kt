@@ -1,13 +1,17 @@
 package com.megcam.app.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.megcam.app.R
 
 class BroadcastForegroundService : Service() {
@@ -21,7 +25,31 @@ class BroadcastForegroundService : Service() {
             .setSmallIcon(R.drawable.ic_megcam_foreground)
             .setOngoing(true)
             .build()
-        startForeground(NOTIFICATION_ID, notification)
+
+        val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                var fgsType = 0
+                if (hasCamera) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                if (hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (fgsType != 0) {
+                    startForeground(NOTIFICATION_ID, notification, fgsType)
+                    true
+                } else {
+                    false
+                }
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+                true
+            }
+        }.getOrDefault(false)
+
+        if (!started) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
