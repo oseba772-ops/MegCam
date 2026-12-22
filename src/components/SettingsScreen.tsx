@@ -105,7 +105,7 @@ export function SettingsScreen({
         <section className="rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-6">
           <h2 className="text-lg font-semibold text-white">Logo de MegCam</h2>
           <p className="mt-1 text-sm text-[#9CA3AF]">
-            Como no se adjuntó imagen en la solicitud, generamos un ícono vectorial con los colores oficiales. Podés cargar tu propio logo aquí.
+            Este es el logo deportivo creado a partir de tu diseño original, integrado tanto en la web como en el ícono, splash y pantalla de inicio del APK Android. Podés reemplazarlo cuando quieras.
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-4">
             <img

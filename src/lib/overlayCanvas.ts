@@ -65,14 +65,20 @@ export function drawBroadcastFrame(
     ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
     ctx.fillRect(0, 0, width, height);
 
+    const megLogo = getCachedImage(config.customLogoDataUrl || '/src/assets/images/megcam_sport_logo_1797970521718.jpg');
+    if (megLogo) {
+      const logoSize = Math.round(height * 0.19);
+      ctx.drawImage(megLogo, (width - logoSize) / 2, height * 0.22, logoSize, logoSize);
+    }
+
     ctx.textAlign = 'center';
     ctx.fillStyle = '#FFD738';
     ctx.font = `700 ${Math.round(height * 0.095)}px "Barlow Condensed", sans-serif`;
-    ctx.fillText(pause?.title || 'PAUSA', width / 2, height / 2 - height * 0.01);
+    ctx.fillText(pause?.title || 'PAUSA', width / 2, height * 0.56);
 
     ctx.fillStyle = '#FFFFFF';
     ctx.font = `500 ${Math.round(height * 0.04)}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(pause?.subtitle || '', width / 2, height / 2 + height * 0.065);
+    ctx.fillText(pause?.subtitle || '', width / 2, height * 0.64);
 
     drawSponsorBug(ctx, width, height, config, sponsorIndex);
     ctx.restore();

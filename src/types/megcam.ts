@@ -131,7 +131,7 @@ export const TEAM_COLOR_PRESETS = [
   '#1ABC9C',
 ];
 
-export const MEGCAM_DEFAULT_LOGO = '/src/assets/images/megcam_logo_icon_1797969454968.jpg';
+export const MEGCAM_DEFAULT_LOGO = '/src/assets/images/megcam_sport_logo_1797970521718.jpg';
 export const MEGCAM_ARENA_BACKDROP = '/src/assets/images/megcam_arena_backdrop_1797969454348.jpg';
 
 export const DEFAULT_MATCH_CONFIG: MatchConfig = {

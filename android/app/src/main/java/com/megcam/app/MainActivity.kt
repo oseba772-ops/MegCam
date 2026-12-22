@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,8 +28,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -202,10 +206,26 @@ private fun HomeScreen(
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Spacer(Modifier.height(16.dp))
-        Text("MegCam", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = MegYellow)
-        Text("Transmisión y grabación deportiva en vivo", color = MegMuted, fontSize = 15.sp)
         Spacer(Modifier.height(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.megcam_logo),
+                contentDescription = "MegCam",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, MegBorder, RoundedCornerShape(14.dp))
+            )
+            Column {
+                Text("MegCam", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = MegYellow)
+                Text("Transmisión y grabación deportiva en vivo", color = MegMuted, fontSize = 14.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
 
         HomeMenuCard(
             title = "Nuevo partido",

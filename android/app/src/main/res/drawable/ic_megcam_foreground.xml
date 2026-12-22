@@ -3,29 +3,34 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Fondo circular sutil de obturador -->
+    <!-- Anillo exterior amarillo y rojo fiel al logo de MegCam -->
     <path
-        android:fillColor="#FFD738"
-        android:pathData="M54,28 A26,26 0 1,0 54,80 A26,26 0 1,0 54,28 Z M54,36 A18,18 0 1,1 54,72 A18,18 0 1,1 54,36 Z" />
-    <!-- Arcos de transmisión en vivo -->
-    <path
-        android:strokeColor="#58A6D8"
-        android:strokeWidth="3.2"
+        android:strokeColor="#FFD738"
+        android:strokeWidth="4.2"
         android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M43,23 Q54,15 65,23" />
+        android:pathData="M24,42 A32,32 0 1,1 54,86" />
     <path
-        android:strokeColor="#58A6D8"
-        android:strokeWidth="2.8"
+        android:strokeColor="#DB3D36"
+        android:strokeWidth="4.2"
         android:strokeLineCap="round"
         android:fillColor="#00000000"
-        android:pathData="M37,18 Q54,7 71,18" />
-    <!-- Letra M estilizada MegCam -->
+        android:pathData="M40,83 A32,32 0 0,1 22,55" />
+    <!-- Anillo interior azul y verde -->
+    <path
+        android:strokeColor="#58A6D8"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M78,48 A24,24 0 0,0 32,44 A24,24 0 0,0 50,77" />
+    <path
+        android:strokeColor="#6AAC6F"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M58,77 A24,24 0 0,0 78,56" />
+    <!-- Triángulo de play deportivo central -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M33,73 L33,39 L40,39 L54,55 L68,39 L75,39 L75,73 L68,73 L68,50 L54,66 L40,50 L40,73 Z" />
-    <!-- Punto REC -->
-    <path
-        android:fillColor="#DB3D36"
-        android:pathData="M79,36 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+        android:pathData="M44,39 L70,54 L44,69 L49,54 Z" />
 </vector>

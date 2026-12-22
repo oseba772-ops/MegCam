@@ -3,6 +3,7 @@ package com.megcam.app.stream
 import android.content.Context
 import android.graphics.*
 import android.net.Uri
+import com.megcam.app.R
 import com.megcam.app.data.MatchConfig
 import com.megcam.app.data.ScoreState
 import com.megcam.app.data.ScoreboardStyle
@@ -12,6 +13,9 @@ class ScoreboardOverlayRenderer(private val context: Context) {
     private val width = 1280
     private val height = 720
     private val bitmapCache = mutableMapOf<String, Bitmap?>()
+    private val appLogoBitmap: Bitmap? by lazy {
+        runCatching { BitmapFactory.decodeResource(context.resources, R.drawable.megcam_logo) }.getOrNull()
+    }
 
     fun renderOverlayBitmap(
         config: MatchConfig,
@@ -35,16 +39,23 @@ class ScoreboardOverlayRenderer(private val context: Context) {
             paint.color = Color.argb(175, 0, 0, 0)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
 
+            appLogoBitmap?.let { logo ->
+                val size = 144f
+                val leftLogo = (width - size) / 2f
+                val topLogo = height * 0.21f
+                canvas.drawBitmap(logo, null, RectF(leftLogo, topLogo, leftLogo + size, topLogo + size), paint)
+            }
+
             paint.color = Color.parseColor("#FFD738")
             paint.textAlign = Paint.Align.CENTER
             paint.textSize = 68f
             paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            canvas.drawText(pause?.title ?: "PAUSA", width / 2f, height / 2f - 10f, paint)
+            canvas.drawText(pause?.title ?: "PAUSA", width / 2f, height * 0.56f, paint)
 
             paint.color = Color.WHITE
             paint.textSize = 30f
             paint.typeface = Typeface.DEFAULT
-            canvas.drawText(pause?.subtitle ?: "", width / 2f, height / 2f + 44f, paint)
+            canvas.drawText(pause?.subtitle ?: "", width / 2f, height * 0.64f, paint)
 
             drawSponsorCorner(canvas, config, sponsorIndex, paint)
             return bitmap
