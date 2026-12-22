@@ -146,7 +146,8 @@ class MegCamStreamController(
     ): Boolean {
         val cam = rtmpCamera2 ?: return false
         val rotation = getCurrentRotation()
-        val prepared = cam.prepareAudio() && cam.prepareVideo(1280, 720, 30, 2800 * 1024, rotation)
+        val audioOk = runCatching { cam.prepareAudio(128 * 1024, 44100, true) }.getOrDefault(false) || cam.prepareAudio()
+        val prepared = audioOk && cam.prepareVideo(1280, 720, 30, 2800 * 1024, rotation)
         if (!prepared) {
             onStatusChange(ConnectionStatus.ERROR, "No se pudo preparar cámara o audio")
             return false
