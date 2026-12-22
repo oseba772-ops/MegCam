@@ -3,6 +3,7 @@ import {
   Battery,
   Camera,
   ChevronLeft,
+  FlipHorizontal,
   ImagePlus,
   Maximize2,
   Mic,
@@ -14,6 +15,7 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  RotateCw,
   Share2,
   SlidersHorizontal,
   Square,
@@ -25,7 +27,6 @@ import {
   WifiOff,
   X,
   ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import {
   MatchConfig,
@@ -92,6 +93,9 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
   const [micMuted, setMicMuted] = useState(false);
   const [micAutoMutedByAd, setMicAutoMutedByAd] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [cameraRotation, setCameraRotation] = useState<number>(0);
+  const [mirrorCamera, setMirrorCamera] = useState(false);
+  const [adLoopActive, setAdLoopActive] = useState(false);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -130,12 +134,32 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
   const scoreRef = useRef(score);
   const configRef = useRef(config);
   const zoomRef = useRef(zoom);
+  const cameraRotationRef = useRef(cameraRotation);
+  const mirrorCameraRef = useRef(mirrorCamera);
   const sponsorIdxRef = useRef(sponsorIndex);
 
   useEffect(() => { scoreRef.current = score; }, [score]);
   useEffect(() => { configRef.current = config; }, [config]);
   useEffect(() => { zoomRef.current = zoom; }, [zoom]);
+  useEffect(() => { cameraRotationRef.current = cameraRotation; }, [cameraRotation]);
+  useEffect(() => { mirrorCameraRef.current = mirrorCamera; }, [mirrorCamera]);
   useEffect(() => { sponsorIdxRef.current = sponsorIndex; }, [sponsorIndex]);
+
+  // Rotación automática de tanda publicitaria (reproduce todas las publicidades cargadas hasta que el usuario detenga)
+  useEffect(() => {
+    if (!adLoopActive || score.activePauseId === null) return;
+    const loadedAds = config.pauseScreens.filter((p) => Boolean(p.imageDataUrl));
+    if (loadedAds.length <= 1) return;
+    const id = window.setInterval(() => {
+      setScore((prev) => {
+        if (prev.activePauseId === null) return prev;
+        const idx = loadedAds.findIndex((p) => p.id === prev.activePauseId);
+        const nextAd = loadedAds[(idx + 1) % loadedAds.length];
+        return { ...prev, activePauseId: nextAd.id };
+      });
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [adLoopActive, score.activePauseId, config.pauseScreens]);
 
   const showNotice = useCallback((msg: string) => {
     setToast(msg);
@@ -301,7 +325,9 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         zoomRef.current,
         sponsorIdxRef.current,
         replayStateRef.current,
-        goalFlashRef.current
+        goalFlashRef.current,
+        cameraRotationRef.current,
+        mirrorCameraRef.current
       );
       rafId = requestAnimationFrame(draw);
     };
@@ -786,6 +812,18 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         <div className="relative flex-1 bg-black">
           <canvas ref={canvasRef} width={1280} height={720} className="h-full w-full object-contain" />
           <div className="absolute right-3 bottom-3 z-30 flex items-center gap-2">
+            {activePause && (
+              <button
+                onClick={() => {
+                  setAdLoopActive(false);
+                  selectPauseScreen(null);
+                }}
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#DB3D36] px-3.5 text-xs font-bold text-white"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Detener publicidad
+              </button>
+            )}
             <button
               onClick={() => triggerReplay(replayDuration)}
               disabled={isReplaying}
@@ -922,26 +960,47 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
 
                     <button
                       onClick={handleFlipCamera}
-                      className="inline-flex h-14 w-12 items-center justify-center rounded-2xl border border-[#23262C] bg-[#0C0D0F] text-white hover:border-[#58A6D8]"
+                      className="inline-flex h-14 w-11 items-center justify-center rounded-2xl border border-[#23262C] bg-[#0C0D0F] text-white hover:border-[#58A6D8]"
                       title="Cambiar cámara"
                     >
                       <SwitchCamera className="h-5 w-5" />
                     </button>
 
-                    <div className="flex h-14 items-center gap-1 rounded-2xl border border-[#23262C] bg-[#0C0D0F] px-2">
-                      <button
-                        onClick={() => setZoom((z) => Math.max(1, Number((z - 0.5).toFixed(1))))}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#14161A] text-white"
-                      >
-                        <ZoomOut className="h-4 w-4" />
-                      </button>
-                      <span className="font-mono-tabular w-10 text-center text-xs font-bold text-[#FFD738]">{zoom.toFixed(1)}x</span>
-                      <button
-                        onClick={() => setZoom((z) => Math.min(4, Number((z + 0.5).toFixed(1))))}
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#14161A] text-white"
-                      >
-                        <ZoomIn className="h-4 w-4" />
-                      </button>
+                    <button
+                      onClick={() => setCameraRotation((r) => (r + 90) % 360)}
+                      className="inline-flex h-14 flex-col items-center justify-center rounded-2xl border border-[#23262C] bg-[#0C0D0F] px-2.5 text-white hover:border-[#FFD738]"
+                      title="Rotar ángulo de cámara"
+                    >
+                      <RotateCw className="h-4 w-4 text-[#FFD738]" />
+                      <span className="text-[9px] font-mono-tabular mt-0.5">{cameraRotation}°</span>
+                    </button>
+
+                    <button
+                      onClick={() => setMirrorCamera((m) => !m)}
+                      className={`inline-flex h-14 w-11 items-center justify-center rounded-2xl border ${
+                        mirrorCamera ? 'border-[#58A6D8] bg-[#58A6D8]/20 text-[#58A6D8]' : 'border-[#23262C] bg-[#0C0D0F] text-white'
+                      }`}
+                      title="Espejar cámara"
+                    >
+                      <FlipHorizontal className="h-4 w-4" />
+                    </button>
+
+                    {/* Barra deslizadora de ZOOM */}
+                    <div className="flex h-14 items-center gap-2.5 rounded-2xl border border-[#23262C] bg-[#0C0D0F] px-3.5">
+                      <ZoomIn className="h-4 w-4 text-[#FFD738] shrink-0" />
+                      <input
+                        type="range"
+                        min={1}
+                        max={4}
+                        step={0.1}
+                        value={zoom}
+                        onChange={(e) => setZoom(parseFloat(e.target.value))}
+                        aria-label="Zoom de cámara"
+                        className="meg-slider w-24 sm:w-32 cursor-pointer accent-[#FFD738]"
+                      />
+                      <span className="font-mono-tabular w-9 text-right text-xs font-bold text-[#FFD738]">
+                        {zoom.toFixed(1)}x
+                      </span>
                     </div>
                   </div>
 
@@ -1008,10 +1067,14 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
 
                   {activePause ? (
                     <button
-                      onClick={() => selectPauseScreen(null)}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#6AAC6F] px-3 text-xs font-bold text-black"
+                      onClick={() => {
+                        setAdLoopActive(false);
+                        selectPauseScreen(null);
+                      }}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#DB3D36] px-3 text-xs font-bold text-white"
                     >
-                      Volver al vivo (quitar tanda)
+                      <Square className="h-3 w-3 fill-current" />
+                      Detener publicidad / Volver al vivo
                     </button>
                   ) : (
                     <button
@@ -1264,7 +1327,14 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
                     type="button"
                     role="switch"
                     aria-checked={score.activePauseId !== null}
-                    onClick={() => selectPauseScreen(score.activePauseId !== null ? null : 1)}
+                    onClick={() => {
+                      if (score.activePauseId !== null) {
+                        setAdLoopActive(false);
+                        selectPauseScreen(null);
+                      } else {
+                        selectPauseScreen(1);
+                      }
+                    }}
                     className={`relative h-7 w-12 rounded-full transition-colors ${
                       score.activePauseId !== null ? 'bg-[#FFD738]' : 'bg-[#2A2E37]'
                     }`}
@@ -1276,6 +1346,32 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
                     />
                   </button>
                 </div>
+
+                {config.pauseScreens.filter((p) => Boolean(p.imageDataUrl)).length > 1 && (
+                  <button
+                    onClick={() => {
+                      if (adLoopActive && score.activePauseId !== null) {
+                        setAdLoopActive(false);
+                        selectPauseScreen(null);
+                      } else {
+                        const first = config.pauseScreens.find((p) => Boolean(p.imageDataUrl));
+                        if (first) {
+                          setAdLoopActive(true);
+                          selectPauseScreen(first.id);
+                        }
+                      }
+                    }}
+                    className={`w-full rounded-xl py-2.5 text-xs font-bold ${
+                      adLoopActive && score.activePauseId !== null
+                        ? 'bg-[#DB3D36] text-white'
+                        : 'bg-[#6AAC6F] text-black'
+                    }`}
+                  >
+                    {adLoopActive && score.activePauseId !== null
+                      ? 'Detener tanda automática'
+                      : 'Reproducir todas en loop automático'}
+                  </button>
+                )}
 
                 <div className="space-y-2.5">
                   {config.pauseScreens.map((ps) => {

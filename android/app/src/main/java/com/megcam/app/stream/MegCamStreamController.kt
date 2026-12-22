@@ -48,6 +48,8 @@ class MegCamStreamController(
     private var recordingStartMs: Long = 0L
     private var lastOverlayArgs: Triple<MatchConfig, ScoreState, Int>? = null
     private var lastReplaySec: Int? = null
+    private var manualRotationOffset: Int = 0
+    private var currentZoomRange: Pair<Float, Float> = 1f to 4f
 
     fun attachPreview(openGlView: OpenGlView) {
         val camera = RtmpCamera2(openGlView, this)
@@ -74,12 +76,28 @@ class MegCamStreamController(
         runCatching { rtmpCamera2?.switchCamera() }
     }
 
+    fun getCurrentRotation(): Int {
+        val base = runCatching { CameraHelper.getCameraOrientation(context) }.getOrDefault(0)
+        return (base + manualRotationOffset) % 360
+    }
+
+    fun rotateCameraAngle(): Int {
+        manualRotationOffset = (manualRotationOffset + 90) % 360
+        val angle = getCurrentRotation()
+        runCatching { rtmpCamera2?.glInterface?.setRotation(angle) }
+        return angle
+    }
+
     fun setZoom(zoomLevel: Float) {
         val cam = rtmpCamera2 ?: return
         runCatching {
-            val range = cam.zoomRange ?: return
-            val target = zoomLevel.coerceIn(range.lower, range.upper)
-            cam.setZoom(target)
+            val range = cam.zoomRange
+            if (range != null) {
+                currentZoomRange = range.lower to range.upper
+                val normalized = ((zoomLevel - 1f) / 3f).coerceIn(0f, 1f)
+                val target = range.lower + normalized * (range.upper - range.lower)
+                cam.setZoom(target.coerceIn(range.lower, range.upper))
+            }
         }
     }
 
@@ -127,7 +145,8 @@ class MegCamStreamController(
         outputFile: File?
     ): Boolean {
         val cam = rtmpCamera2 ?: return false
-        val prepared = cam.prepareAudio() && cam.prepareVideo(1280, 720, 30, 2800 * 1024, 0)
+        val rotation = getCurrentRotation()
+        val prepared = cam.prepareAudio() && cam.prepareVideo(1280, 720, 30, 2800 * 1024, rotation)
         if (!prepared) {
             onStatusChange(ConnectionStatus.ERROR, "No se pudo preparar cámara o audio")
             return false

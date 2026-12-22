@@ -10,6 +10,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceHolder
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -817,10 +818,11 @@ private fun BroadcastScreen(
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
-    var controlsVisible by remember { mutableStateOf(true) }
+    var isFullscreen by remember { mutableStateOf(false) }
     var micMuted by remember { mutableStateOf(false) }
     var micBeforeAdBreak by remember { mutableStateOf<Boolean?>(null) }
     var zoom by remember { mutableFloatStateOf(1f) }
+    var cameraRotationDeg by remember { mutableIntStateOf(0) }
     var isLiveOrRec by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(ConnectionStatus.IDLE) }
     var statusDetail by remember { mutableStateOf<String?>(null) }
@@ -833,6 +835,7 @@ private fun BroadcastScreen(
     var timerDraftMinutes by remember { mutableStateOf("0") }
     var timerDraftSeconds by remember { mutableStateOf("00") }
     var pendingPauseUploadId by remember { mutableStateOf<Int?>(null) }
+    var adLoopActive by remember { mutableStateOf(false) }
 
     val latestConfig by rememberUpdatedState(config)
     val latestScore by rememberUpdatedState(scoreState)
@@ -1007,6 +1010,18 @@ private fun BroadcastScreen(
         }
     }
 
+    LaunchedEffect(adLoopActive, scoreState.activePauseScreenId, config.pauseScreens) {
+        if (!adLoopActive || scoreState.activePauseScreenId == null) return@LaunchedEffect
+        val loaded = config.pauseScreens.filter { !it.imageUri.isNullOrBlank() }
+        if (loaded.size <= 1) return@LaunchedEffect
+        while (adLoopActive && latestScore.activePauseScreenId != null) {
+            delay(10_000)
+            val currentIdx = loaded.indexOfFirst { it.id == latestScore.activePauseScreenId }
+            val nextAd = loaded[(currentIdx + 1) % loaded.size]
+            applyPauseSelection(nextAd.id)
+        }
+    }
+
     LaunchedEffect(config, scoreState, sponsorIndex, replayBannerSeconds, surfaceVersion) {
         streamController.updateOverlay(config, scoreState, sponsorIndex, replayBannerSeconds)
     }
@@ -1014,383 +1029,420 @@ private fun BroadcastScreen(
     val actionButtons = remember(config.sport) { SportsRules.actionButtonsFor(config.sport) }
     val activePause = config.pauseScreens.firstOrNull { it.id == scoreState.activePauseScreenId }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MegBlack)
-            .clickable { controlsVisible = !controlsVisible }
     ) {
-        if (hasPermissions) {
-            AndroidView(
-                factory = { ctx ->
-                    OpenGlView(ctx).also { view ->
-                        streamController.attachPreview(view)
-                        view.holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                streamController.onSurfaceReady()
-                                surfaceVersion += 1
-                            }
+        val previewW = if (isFullscreen) maxWidth else maxWidth * 0.42f
+        val previewH = if (isFullscreen) maxHeight else (previewW * 9f / 16f).coerceAtMost(maxHeight * 0.46f)
 
-                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+        // Superficie de cámara OpenGlView siempre montada en la misma posición del árbol (evita pantalla negra al expandir/minimizar)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .width(previewW)
+                .height(previewH)
+                .background(Color.Black)
+                .border(if (isFullscreen) 0.dp else 1.dp, if (isFullscreen) Color.Transparent else MegBorder)
+        ) {
+            if (hasPermissions) {
+                AndroidView(
+                    factory = { ctx ->
+                        OpenGlView(ctx).also { view ->
+                            streamController.attachPreview(view)
+                            view.holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) {
+                                    streamController.onSurfaceReady()
+                                    surfaceVersion += 1
+                                }
 
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                streamController.onSurfaceDestroyed()
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+
+                                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    streamController.onSurfaceDestroyed()
+                                }
+                            })
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Falta permiso de cámara", color = MegWhite, fontSize = 11.sp)
+                    Button(
+                        onClick = {
+                            permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MegYellow, contentColor = MegBlack)
+                    ) { Text("Permitir", fontSize = 11.sp) }
+                }
+            }
+
+            // Si hay una tanda publicitaria en VIDEO activa, se reproduce a pantalla completa en LOOP hasta que el usuario detenga
+            if (activePause != null && activePause.isVideo && !activePause.imageUri.isNullOrBlank()) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            setZOrderMediaOverlay(true)
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = true
+                                mp.setVolume(0f, 0f)
+                                start()
                             }
-                        })
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            tag = activePause.imageUri
+                            val targetUri = if (activePause.imageUri.startsWith("/")) {
+                                Uri.fromFile(File(activePause.imageUri))
+                            } else Uri.parse(activePause.imageUri)
+                            setVideoURI(targetUri)
+                        }
+                    },
+                    update = { vv ->
+                        val targetUri = if (activePause.imageUri.startsWith("/")) {
+                            Uri.fromFile(File(activePause.imageUri))
+                        } else Uri.parse(activePause.imageUri)
+                        if (vv.tag != activePause.imageUri) {
+                            vv.tag = activePause.imageUri
+                            vv.setVideoURI(targetUri)
+                            vv.start()
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Botón expandir / contraer pantalla completa en esquina superior derecha de la vista previa
+            IconButton(
+                onClick = { isFullscreen = !isFullscreen },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(34.dp)
+                    .background(Color.Black.copy(alpha = 0.72f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
             ) {
-                Text("Se requieren permisos de cámara y micrófono", color = MegWhite)
+                Icon(
+                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    contentDescription = "Pantalla completa",
+                    tint = MegYellow,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            if (activePause != null && isFullscreen) {
                 Button(
                     onClick = {
-                        permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                        adLoopActive = false
+                        applyPauseSelection(null)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MegYellow, contentColor = MegBlack)
-                ) { Text("Conceder permisos") }
+                    colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
+                ) { Text("DETENER PUBLICIDAD / VOLVER AL VIVO", fontWeight = FontWeight.Bold) }
             }
         }
 
-        if (noticeText != null) {
-            Box(
+        // MODO CONSOLA CÓMODA (misma distribución que la captura del usuario)
+        if (!isFullscreen) {
+            // Panel superior derecho (al lado de la cámara 16:9)
+            Column(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 54.dp)
-                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
-                    .border(1.dp, MegYellow, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(noticeText!!, color = MegYellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        if (!controlsVisible) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(12.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                    .border(1.dp, MegBorder, RoundedCornerShape(8.dp))
-                    .clickable { controlsVisible = true }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Text("Mostrar controles", color = MegWhite, fontSize = 12.sp)
-            }
-        }
-
-        if (controlsVisible) {
-            // Barra superior: Volver | Estado / Remoto | Botón tres puntos (⋯)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.72f))
+                    .align(Alignment.TopEnd)
+                    .width(maxWidth - previewW)
+                    .height(previewH)
                     .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = onExit, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                // Fila 1: < VOLVER | Puntuación remota | Tres puntos (⋯)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(onClick = onExit, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text("< VOLVER", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                    Text(
-                        "${status.label}${statusDetail?.let { " · $it" } ?: ""} · Remoto ${remoteServer.accessCode}",
-                        color = if (status == ConnectionStatus.LIVE) MegGreen else MegYellow,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (activePause != null) {
-                        Text(
-                            if (activePause.isAdBreak) "TANDA ACTIVA · MIC OFF" else "PAUSA ${activePause.id}",
-                            color = MegRed,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    Row(
+                        modifier = Modifier
+                            .background(MegSurface, RoundedCornerShape(10.dp))
+                            .border(1.dp, MegBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column {
+                            Text("PUNTUACIÓN REMOTA", color = MegWhite, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("Código ${remoteServer.accessCode}", color = MegGreen, fontSize = 10.sp)
+                        }
                     }
-                    IconButton(onClick = { streamController.switchCamera() }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Cameraswitch, contentDescription = "Cambiar cámara", tint = MegWhite, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { controlsVisible = false }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.VisibilityOff, contentDescription = "Ocultar controles", tint = MegMuted, modifier = Modifier.size(18.dp))
-                    }
-                    // Botón de TRES PUNTOS (⋯): Estilo, Pantalla de descanso/tanda con imagen o video, Texto en vivo y Patrocinadores
                     IconButton(
                         onClick = { showPauseDialog = true },
                         modifier = Modifier
-                            .size(34.dp)
-                            .background(MegElevated, RoundedCornerShape(8.dp))
-                            .border(1.dp, MegYellow, RoundedCornerShape(8.dp))
+                            .size(36.dp)
+                            .background(MegElevated, RoundedCornerShape(10.dp))
+                            .border(1.dp, MegYellow, RoundedCornerShape(10.dp))
                     ) {
-                        Icon(Icons.Default.MoreHoriz, contentDescription = "Opciones", tint = MegYellow, modifier = Modifier.size(20.dp))
-                    }
-                    if (batteryPct >= 0) {
-                        Text("$batteryPct%", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.MoreHoriz, contentDescription = "Opciones", tint = MegYellow)
                     }
                 }
-            }
 
-            // Panel lateral de zoom
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 8.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("${"%.1f".format(zoom)}x", color = MegYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                IconButton(
-                    onClick = {
-                        zoom = (zoom + 0.5f).coerceAtMost(4f)
-                        streamController.setZoom(zoom)
-                    },
-                    modifier = Modifier.size(32.dp)
-                ) { Icon(Icons.Default.Add, contentDescription = "Zoom +", tint = MegWhite) }
-                IconButton(
-                    onClick = {
-                        zoom = (zoom - 0.5f).coerceAtLeast(1f)
-                        streamController.setZoom(zoom)
-                    },
-                    modifier = Modifier.size(32.dp)
-                ) { Icon(Icons.Default.Remove, contentDescription = "Zoom -", tint = MegWhite) }
-            }
+                // Fila 2: Mic | Flip | Ángulo cámara | Cronómetro grande editable + Play/Pause
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                micMuted = !micMuted
+                                micBeforeAdBreak = null
+                                streamController.setAudioMuted(micMuted)
+                            },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(MegSurface, CircleShape)
+                                .border(1.dp, if (micMuted) MegRed else MegBorder, CircleShape)
+                        ) {
+                            Icon(if (micMuted) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = "Mic", tint = if (micMuted) MegRed else MegWhite, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = { streamController.switchCamera() },
+                            modifier = Modifier.size(36.dp).background(MegSurface, CircleShape).border(1.dp, MegBorder, CircleShape)
+                        ) {
+                            Icon(Icons.Default.Cameraswitch, contentDescription = "Cambiar cámara", tint = MegWhite, modifier = Modifier.size(18.dp))
+                        }
+                        Button(
+                            onClick = {
+                                cameraRotationDeg = streamController.rotateCameraAngle()
+                                noticeText = "Ángulo de cámara: $cameraRotationDeg°"
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(36.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MegSurface, contentColor = MegYellow)
+                        ) {
+                            Text("${cameraRotationDeg}°", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
 
-            // Controles inferiores grandes: goles/puntos, cronómetro, extras, repeticiones y grabar
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.84f))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                // Fila 1: Marcador Local | Período + Cronómetro + Extras | Marcador Visitante
+                    // Pastilla grande de cronómetro editable
+                    Row(
+                        modifier = Modifier
+                            .background(MegSurface, RoundedCornerShape(28.dp))
+                            .border(1.dp, MegBorder, RoundedCornerShape(28.dp))
+                            .padding(start = 14.dp, end = 4.dp, top = 3.dp, bottom = 3.dp)
+                            .clickable {
+                                timerDraftMinutes = (latestScore.timerSeconds / 60).toString()
+                                timerDraftSeconds = "%02d".format(latestScore.timerSeconds % 60)
+                                showTimerDialog = true
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column {
+                            Text(if (config.sport.isCountDown) "CUENTA ATRÁS" else "CONTAR HASTA", color = MegMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Default.Edit, contentDescription = null, tint = MegYellow, modifier = Modifier.size(14.dp))
+                                Text(
+                                    SportsRules.formatTimer(scoreState.timerSeconds),
+                                    color = MegWhite,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onScoreStateChange(latestScore.copy(timerRunning = !latestScore.timerRunning)) },
+                            modifier = Modifier.size(40.dp).background(MegYellow, CircleShape)
+                        ) {
+                            Icon(
+                                if (scoreState.timerRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Reloj",
+                                tint = MegBlack,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Fila 3: Barra deslizadora de ZOOM + Extra rápido / Detener publicidad
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Local
+                    Text("ZOOM ${"%.1f".format(zoom)}x", color = MegYellow, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Slider(
+                        value = zoom,
+                        onValueChange = {
+                            zoom = it
+                            streamController.setZoom(it)
+                        },
+                        valueRange = 1f..4f,
+                        modifier = Modifier.weight(1f).height(24.dp),
+                        colors = SliderDefaults.colors(thumbColor = MegYellow, activeTrackColor = MegYellow)
+                    )
+                    if (activePause != null) {
+                        Button(
+                            onClick = {
+                                adLoopActive = false
+                                applyPauseSelection(null)
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite)
+                        ) { Text("Detener tanda", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    } else if (config.sport == SportType.FUTBOL || config.sport == SportType.FUTSAL || config.sport == SportType.HANDBALL || config.sport == SportType.RUGBY) {
+                        OutlinedButton(
+                            onClick = { onScoreStateChange(latestScore.copy(addedTimeMinutes = (latestScore.addedTimeMinutes + 1).coerceAtMost(15))) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) { Text("+${scoreState.addedTimeMinutes}' extra", color = MegGreen, fontSize = 10.sp) }
+                    } else if (config.sport == SportType.BASQUET) {
+                        OutlinedButton(
+                            onClick = { onScoreStateChange(latestScore.copy(shotClockSeconds = 24)) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) { Text("Pos ${scoreState.shotClockSeconds}s", color = MegYellow, fontSize = 10.sp) }
+                    }
+                }
+            }
+
+            // FILA CENTRAL: Dos tarjetas gigantes Local / Visitante con - / Score / +
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 58.dp, start = 10.dp, end = 10.dp)
+                    .fillMaxWidth()
+                    .height((maxHeight - previewH - 68.dp).coerceAtLeast(100.dp)),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Tarjeta LOCAL
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(MegSurface, RoundedCornerShape(14.dp))
+                        .border(1.dp, MegBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(12.dp).background(parseColorHex(config.home.colorHex, MegBlue), CircleShape))
+                        Text(config.home.shortName, color = MegWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .background(MegSurface.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
-                            .border(1.dp, parseColorHex(config.home.colorHex, MegBlue), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(Modifier.widthIn(min = 48.dp)) {
-                            Text(config.home.shortName, color = MegMuted, fontSize = 10.sp, maxLines = 1)
+                        IconButton(
+                            onClick = { onScoreStateChange(SportsRules.applyScore(config.sport, latestScore, true, -1)) },
+                            modifier = Modifier.size(48.dp).background(MegElevated, CircleShape)
+                        ) { Text("−", color = MegWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("PUNTO", color = MegMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                             Text(
                                 SportsRules.formatScore(config.sport, scoreState, true),
                                 color = MegWhite,
-                                fontSize = 18.sp,
+                                fontSize = 36.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        IconButton(
+                            onClick = { onScoreStateChange(SportsRules.applyScore(config.sport, latestScore, true, actionButtons.firstOrNull()?.delta ?: 1)) },
+                            modifier = Modifier.size(48.dp).background(MegYellow, CircleShape)
+                        ) { Text("+", color = MegBlack, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    if (actionButtons.size > 2) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             actionButtons.forEach { btn ->
                                 Button(
-                                    onClick = {
-                                        onScoreStateChange(
-                                            SportsRules.applyScore(config.sport, latestScore, true, btn.delta, btn.isWicket)
-                                        )
-                                    },
+                                    onClick = { onScoreStateChange(SportsRules.applyScore(config.sport, latestScore, true, btn.delta, btn.isWicket)) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(34.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (btn.delta < 0) MegElevated else parseColorHex(config.home.colorHex, MegBlue),
-                                        contentColor = if (btn.delta < 0) MegWhite else MegBlack
-                                    )
-                                ) { Text(btn.label, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                            }
-                        }
-                    }
-
-                    // Centro: Período y cronómetro editable
-                    Row(
-                        modifier = Modifier
-                            .background(MegSurface.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
-                            .border(1.dp, MegBorder, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        IconButton(
-                            onClick = { onScoreStateChange(latestScore.copy(period = (latestScore.period - 1).coerceAtLeast(1))) },
-                            modifier = Modifier.size(28.dp)
-                        ) { Text("-", color = MegWhite, fontWeight = FontWeight.Bold) }
-                        Text(SportsRules.formatPeriod(config.sport, scoreState), color = MegYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        IconButton(
-                            onClick = { onScoreStateChange(latestScore.copy(period = latestScore.period + 1)) },
-                            modifier = Modifier.size(28.dp)
-                        ) { Text("+", color = MegWhite, fontWeight = FontWeight.Bold) }
-
-                        Button(
-                            onClick = { onScoreStateChange(latestScore.copy(timerRunning = !latestScore.timerRunning)) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (scoreState.timerRunning) MegGreen else MegElevated,
-                                contentColor = if (scoreState.timerRunning) MegBlack else MegWhite
-                            )
-                        ) {
-                            Text(
-                                SportsRules.formatTimer(scoreState.timerSeconds),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                timerDraftMinutes = (latestScore.timerSeconds / 60).toString()
-                                timerDraftSeconds = "%02d".format(latestScore.timerSeconds % 60)
-                                showTimerDialog = true
-                            },
-                            modifier = Modifier.size(28.dp)
-                        ) { Icon(Icons.Default.Edit, contentDescription = "Editar reloj", tint = MegMuted, modifier = Modifier.size(16.dp)) }
-                    }
-
-                    // Visitante
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .background(MegSurface.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
-                            .border(1.dp, parseColorHex(config.away.colorHex, MegRed), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Column(Modifier.widthIn(min = 48.dp)) {
-                            Text(config.away.shortName, color = MegMuted, fontSize = 10.sp, maxLines = 1)
-                            Text(
-                                SportsRules.formatScore(config.sport, scoreState, false),
-                                color = MegWhite,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            actionButtons.forEach { btn ->
-                                Button(
-                                    onClick = {
-                                        onScoreStateChange(
-                                            SportsRules.applyScore(config.sport, latestScore, false, btn.delta, btn.isWicket)
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(34.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (btn.delta < 0) MegElevated else parseColorHex(config.away.colorHex, MegRed),
-                                        contentColor = MegWhite
-                                    )
-                                ) { Text(btn.label, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    modifier = Modifier.height(26.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MegElevated, contentColor = MegWhite)
+                                ) { Text(btn.label, fontSize = 10.sp) }
                             }
                         }
                     }
                 }
 
-                // Fila 2: Extras del deporte | Repeticiones 5/10/15s | Pausa/Tanda | Mic | Iniciar/Detener
-                Row(
+                // Tarjeta VISITANTE
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(MegSurface, RoundedCornerShape(14.dp))
+                        .border(1.dp, MegBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    if (config.sport == SportType.FUTBOL || config.sport == SportType.FUTSAL || config.sport == SportType.HANDBALL || config.sport == SportType.RUGBY) {
-                        OutlinedButton(
-                            onClick = { onScoreStateChange(latestScore.copy(addedTimeMinutes = (latestScore.addedTimeMinutes + 1).coerceAtMost(15))) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) { Text("+${scoreState.addedTimeMinutes}' adic.", color = MegYellow, fontSize = 11.sp) }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(12.dp).background(parseColorHex(config.away.colorHex, MegRed), CircleShape))
+                        Text(config.away.shortName, color = MegWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
-                    if (config.sport == SportType.BASQUET) {
-                        OutlinedButton(
-                            onClick = { onScoreStateChange(latestScore.copy(shotClockSeconds = 24)) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) { Text("Pos ${scoreState.shotClockSeconds}s (24)", color = MegYellow, fontSize = 11.sp) }
-                        OutlinedButton(
-                            onClick = { onScoreStateChange(latestScore.copy(shotClockSeconds = 14)) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) { Text("14s", color = MegWhite, fontSize = 11.sp) }
-                        OutlinedButton(
-                            onClick = { onScoreStateChange(latestScore.copy(homeFouls = latestScore.homeFouls + 1)) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) { Text("F.L ${scoreState.homeFouls}", color = MegBlue, fontSize = 11.sp) }
-                        OutlinedButton(
-                            onClick = { onScoreStateChange(latestScore.copy(awayFouls = latestScore.awayFouls + 1)) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) { Text("F.V ${scoreState.awayFouls}", color = MegRed, fontSize = 11.sp) }
-                    }
-                    if (config.sport == SportType.BEISBOL || config.sport == SportType.SOFTBOL) {
-                        OutlinedButton(
-                            onClick = { onScoreStateChange(latestScore.copy(isTopInning = !latestScore.isTopInning)) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) { Text(if (scoreState.isTopInning) "▲ Alta" else "▼ Baja", color = MegYellow, fontSize = 11.sp) }
-                    }
-
-                    // Repeticiones 5s / 10s / 15s
-                    listOf(5, 10, 15).forEach { sec ->
-                        Button(
-                            onClick = { triggerReplay(sec) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(34.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MegGreen, contentColor = MegBlack)
-                        ) { Text("REP ${sec}s", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                    }
-
-                    // Pausas / tandas publicitarias
-                    Button(
-                        onClick = { showPauseDialog = true },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        modifier = Modifier.height(34.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (activePause != null) MegRed else MegElevated,
-                            contentColor = MegWhite
-                        )
-                    ) { Text(if (activePause != null) "En pausa" else "Pausa / Tanda", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
-
-                    // Micrófono
-                    IconButton(
-                        onClick = {
-                            micMuted = !micMuted
-                            micBeforeAdBreak = null
-                            streamController.setAudioMuted(micMuted)
-                        },
-                        modifier = Modifier.size(34.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            if (micMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                            contentDescription = "Micrófono",
-                            tint = if (micMuted) MegRed else MegWhite
-                        )
+                        IconButton(
+                            onClick = { onScoreStateChange(SportsRules.applyScore(config.sport, latestScore, false, -1)) },
+                            modifier = Modifier.size(48.dp).background(MegElevated, CircleShape)
+                        ) { Text("−", color = MegWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("PUNTO", color = MegMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                SportsRules.formatScore(config.sport, scoreState, false),
+                                color = MegWhite,
+                                fontSize = 36.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        IconButton(
+                            onClick = { onScoreStateChange(SportsRules.applyScore(config.sport, latestScore, false, actionButtons.firstOrNull()?.delta ?: 1)) },
+                            modifier = Modifier.size(48.dp).background(MegYellow, CircleShape)
+                        ) { Text("+", color = MegBlack, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
                     }
+                    if (actionButtons.size > 2) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            actionButtons.forEach { btn ->
+                                Button(
+                                    onClick = { onScoreStateChange(SportsRules.applyScore(config.sport, latestScore, false, btn.delta, btn.isWicket)) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MegElevated, contentColor = MegWhite)
+                                ) { Text(btn.label, fontSize = 10.sp) }
+                            }
+                        }
+                    }
+                }
+            }
 
-                    // Iniciar / Detener
-                    Button(
+            // BARRA INFERIOR FIJA (Comienzo | Estado | Repetición 5/10/15s | Set/Período -/+ | Batería)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .background(MegSurface)
+                    .border(1.dp, MegBorder)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Comienzo / Detener
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    IconButton(
                         onClick = {
                             if (!isLiveOrRec) {
                                 ContextCompat.startForegroundService(context, Intent(context, BroadcastForegroundService::class.java))
@@ -1419,13 +1471,68 @@ private fun BroadcastScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.height(36.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isLiveOrRec) MegRed else MegYellow,
-                            contentColor = if (isLiveOrRec) MegWhite else MegBlack
-                        )
-                    ) { Text(if (isLiveOrRec) "Detener" else "Iniciar", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        modifier = Modifier.size(38.dp).background(MegRed, CircleShape).border(2.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    ) {
+                        if (isLiveOrRec) Icon(Icons.Default.Stop, contentDescription = "Detener", tint = MegWhite, modifier = Modifier.size(20.dp))
+                    }
+                    Column {
+                        Text(if (isLiveOrRec) "EN VIVO / GRABANDO" else "Comienzo", color = if (isLiveOrRec) MegGreen else MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(status.label + (statusDetail?.let { " · $it" } ?: ""), color = MegMuted, fontSize = 10.sp)
+                    }
                 }
+
+                // Repetición 5 / 10 / 15s
+                Row(
+                    modifier = Modifier
+                        .background(MegYellow, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("REP", color = MegBlack, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    listOf(5, 10, 15).forEach { sec ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MegBlack.copy(alpha = 0.16f))
+                                .clickable { triggerReplay(sec) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("${sec}s", color = MegBlack, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                // Set / Período -/+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton(
+                        onClick = { onScoreStateChange(latestScore.copy(period = (latestScore.period - 1).coerceAtLeast(1))) },
+                        modifier = Modifier.size(32.dp).background(MegElevated, CircleShape)
+                    ) { Text("−", color = MegWhite, fontWeight = FontWeight.Bold) }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("${scoreState.period}", color = MegWhite, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                        Text(config.sport.periodLabel.uppercase(), color = MegMuted, fontSize = 9.sp)
+                    }
+                    IconButton(
+                        onClick = { onScoreStateChange(latestScore.copy(period = latestScore.period + 1)) },
+                        modifier = Modifier.size(32.dp).background(MegElevated, CircleShape)
+                    ) { Text("+", color = MegWhite, fontWeight = FontWeight.Bold) }
+                }
+
+                Text(if (batteryPct >= 0) "$batteryPct%" else "", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (noticeText != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .background(Color.Black.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
+                    .border(1.dp, MegYellow, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(noticeText!!, color = MegYellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1503,14 +1610,44 @@ private fun BroadcastScreen(
                     item {
                         HorizontalDivider(color = MegBorder)
                         Spacer(Modifier.height(6.dp))
-                        Button(
-                            onClick = {
-                                applyPauseSelection(null)
-                                showPauseDialog = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = MegGreen, contentColor = MegBlack)
-                        ) { Text("VOLVER EN VIVO (quitar tanda)", fontWeight = FontWeight.Bold) }
+                        val loadedAds = config.pauseScreens.filter { !it.imageUri.isNullOrBlank() }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (loadedAds.size > 1) {
+                                Button(
+                                    onClick = {
+                                        if (adLoopActive) {
+                                            adLoopActive = false
+                                        } else {
+                                            adLoopActive = true
+                                            val current = scoreState.activePauseScreenId
+                                            if (current == null || loadedAds.none { it.id == current }) {
+                                                applyPauseSelection(loadedAds.first().id)
+                                            }
+                                        }
+                                        showPauseDialog = false
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (adLoopActive) MegRed else MegYellow,
+                                        contentColor = if (adLoopActive) MegWhite else MegBlack
+                                    )
+                                ) {
+                                    Text(
+                                        if (adLoopActive) "Detener tanda automática" else "Reproducir todas en loop automático",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    adLoopActive = false
+                                    applyPauseSelection(null)
+                                    showPauseDialog = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = MegGreen, contentColor = MegBlack)
+                            ) { Text("VOLVER EN VIVO (quitar tanda)", fontWeight = FontWeight.Bold) }
+                        }
                     }
 
                     items(config.pauseScreens, key = { it.id }) { pause ->
@@ -1538,7 +1675,12 @@ private fun BroadcastScreen(
                                 }
                                 Button(
                                     onClick = {
-                                        applyPauseSelection(if (isActive) null else pause.id)
+                                        if (isActive) {
+                                            adLoopActive = false
+                                            applyPauseSelection(null)
+                                        } else {
+                                            applyPauseSelection(pause.id)
+                                        }
                                         showPauseDialog = false
                                     },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),

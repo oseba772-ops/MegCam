@@ -153,18 +153,29 @@ function drawCoverSource(
   source: HTMLVideoElement | HTMLImageElement,
   width: number,
   height: number,
-  zoom: number
+  zoom: number,
+  rotationDeg = 0,
+  mirror = false
 ) {
   const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
   const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
   if (!srcW || !srcH) return;
 
-  const scale = Math.max(width / srcW, height / srcH) * Math.max(1, zoom);
+  const rot = ((rotationDeg % 360) + 360) % 360;
+  const swapped = rot === 90 || rot === 270;
+  const effW = swapped ? srcH : srcW;
+  const effH = swapped ? srcW : srcH;
+
+  const scale = Math.max(width / effW, height / effH) * Math.max(1, zoom);
   const drawW = srcW * scale;
   const drawH = srcH * scale;
-  const offsetX = (width - drawW) / 2;
-  const offsetY = (height - drawH) / 2;
-  ctx.drawImage(source, offsetX, offsetY, drawW, drawH);
+
+  ctx.save();
+  ctx.translate(width / 2, height / 2);
+  if (rot !== 0) ctx.rotate((rot * Math.PI) / 180);
+  if (mirror) ctx.scale(-1, 1);
+  ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
 }
 
 function drawContainedSource(
@@ -194,7 +205,9 @@ export function drawBroadcastFrame(
   zoom: number,
   sponsorIndex: number,
   replay?: ReplayOverlayState,
-  goalFlash?: GoalFlashState
+  goalFlash?: GoalFlashState,
+  cameraRotationDeg = 0,
+  mirrorCamera = false
 ) {
   ctx.save();
   ctx.imageSmoothingEnabled = true;
@@ -211,40 +224,22 @@ export function drawBroadcastFrame(
     return;
   }
 
-  // Pantalla de pausa / tanda publicitaria (soporta PNG, JPG y VIDEO)
+  // Publicidad / Pantalla de descanso: TAPA TODA la pantalla y se reproduce en loop hasta detener
   if (state.activePauseId !== null) {
     const pause = config.pauseScreens.find((p) => p.id === state.activePauseId);
     const mediaDrawable = getOverlayDrawable(pause?.imageDataUrl, pause?.mediaType);
 
     if (mediaDrawable) {
+      // Imagen o video a pantalla completa limpia (sin marcador, sin sponsor ni textos encima)
       drawCoverSource(ctx, mediaDrawable, width, height, 1);
-      // Si el usuario subió su propia imagen/video de tanda, scrim liviano abajo para no tapar el arte
-      if (pause?.title.trim() || pause?.subtitle.trim()) {
-        const scrim = ctx.createLinearGradient(0, height * 0.62, 0, height);
-        scrim.addColorStop(0, 'rgba(0,0,0,0)');
-        scrim.addColorStop(1, 'rgba(0,0,0,0.82)');
-        ctx.fillStyle = scrim;
-        ctx.fillRect(0, height * 0.62, width, height * 0.38);
-
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#FFD738';
-        ctx.font = `700 ${Math.round(height * 0.068)}px "Barlow Condensed", sans-serif`;
-        ctx.fillText(pause.title, width / 2, height * 0.87);
-
-        if (pause.subtitle.trim()) {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = `500 ${Math.round(height * 0.032)}px "Plus Jakarta Sans", sans-serif`;
-          ctx.fillText(pause.subtitle, width / 2, height * 0.935);
-        }
-      }
     } else {
       if (source) {
         ctx.save();
         ctx.globalAlpha = 0.2;
-        drawCoverSource(ctx, source, width, height, 1);
+        drawCoverSource(ctx, source, width, height, 1, cameraRotationDeg, mirrorCamera);
         ctx.restore();
       }
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
       ctx.fillRect(0, 0, width, height);
 
       const megLogo = getCachedImage(config.customLogoDataUrl || MEGCAM_DEFAULT_LOGO);
@@ -263,18 +258,17 @@ export function drawBroadcastFrame(
       ctx.fillText(pause?.subtitle || '', width / 2, height * 0.64);
     }
 
-    drawSponsorBug(ctx, width, height, config, sponsorIndex);
     ctx.restore();
     return;
   }
 
-  // Cámara en vivo o fondo de arena con zoom digital
+  // Cámara en vivo o fondo de arena con zoom deslizante y ángulo/rotación ajustable
   if (source) {
-    drawCoverSource(ctx, source, width, height, zoom);
+    drawCoverSource(ctx, source, width, height, zoom, cameraRotationDeg, mirrorCamera);
   }
 
   const topGrad = ctx.createLinearGradient(0, 0, 0, height * 0.2);
-  topGrad.addColorStop(0, 'rgba(0,0,0,0.48)');
+  topGrad.addColorStop(0, 'rgba(0,0,0,0.42)');
   topGrad.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = topGrad;
   ctx.fillRect(0, 0, width, height * 0.2);
@@ -283,7 +277,7 @@ export function drawBroadcastFrame(
   drawSponsorBug(ctx, width, height, config, sponsorIndex);
 
   if (config.bannerTextEnabled && config.bannerText && config.bannerText.trim().length > 0) {
-    drawInfoTextBanner(ctx, width, height, config.bannerText.trim());
+    drawInfoTextBanner(ctx, width, height, config.bannerText.trim(), config.sponsors.length > 0);
   }
 
   if (goalFlash && goalFlash.active) {
@@ -302,13 +296,14 @@ function drawInfoTextBanner(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  text: string
+  text: string,
+  hasSponsor: boolean
 ) {
   const s = width / 1280;
   const h = 44 * s;
-  const x = 32 * s;
+  const x = (hasSponsor ? 248 : 32) * s;
   const y = height - h - 22 * s;
-  const maxW = width - 64 * s;
+  const maxW = width - x - 32 * s;
 
   ctx.save();
   drawRoundedRect(ctx, x, y, maxW, h, 8 * s);
@@ -1086,6 +1081,7 @@ function drawClassicStyledScorebug(
   ctx.restore();
 }
 
+// Sponsor abajo a la izquierda SIN fondo oscuro ni borde (PNG/logo limpio sobre la transmisión)
 function drawSponsorBug(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -1098,18 +1094,16 @@ function drawSponsorBug(
   const drawable = getOverlayDrawable(sponsor.dataUrl, sponsor.mediaType);
   if (!drawable) return;
   const s = width / 1280;
-  const boxW = 196 * s;
-  const boxH = 98 * s;
-  const x = width - boxW - 24 * s;
-  const y = 24 * s;
+  const boxW = 200 * s;
+  const boxH = 100 * s;
+  const x = 26 * s;
+  const y = height - boxH - 18 * s;
   ctx.save();
-  drawRoundedRect(ctx, x, y, boxW, boxH, 10 * s);
-  ctx.fillStyle = 'rgba(0,0,0,0.82)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-  ctx.lineWidth = 1.5 * s;
-  ctx.stroke();
-  drawContainedSource(ctx, drawable, x + 8 * s, y + 8 * s, boxW - 16 * s, boxH - 16 * s);
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowBlur = 8 * s;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 2 * s;
+  drawContainedSource(ctx, drawable, x, y, boxW, boxH);
   ctx.restore();
 }
 

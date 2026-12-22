@@ -36,7 +36,7 @@ class ScoreboardOverlayRenderer(private val context: Context) {
             return bitmap
         }
 
-        // Si hay una pantalla de pausa / tanda publicitaria activa
+        // Publicidad / Tanda: TAPA TODA la pantalla limpia (sin marcador, sin sponsor ni textos encima si hay imagen/video)
         state.activePauseScreenId?.let { activeId ->
             val pause = config.pauseScreens.firstOrNull { it.id == activeId }
             canvas.drawColor(Color.BLACK)
@@ -45,19 +45,6 @@ class ScoreboardOverlayRenderer(private val context: Context) {
             }
             if (mediaBmp != null) {
                 drawSmoothCover(canvas, mediaBmp, 0f, 0f, width.toFloat(), height.toFloat(), paint)
-                if (!pause.title.isNullOrBlank() || !pause.subtitle.isNullOrBlank()) {
-                    paint.color = Color.argb(165, 0, 0, 0)
-                    canvas.drawRect(0f, height * 0.78f, width.toFloat(), height.toFloat(), paint)
-                    paint.color = Color.parseColor("#FFD738")
-                    paint.textAlign = Paint.Align.CENTER
-                    paint.textSize = 44f
-                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    canvas.drawText(pause.title, width / 2f, height * 0.87f, paint)
-                    paint.color = Color.WHITE
-                    paint.textSize = 24f
-                    paint.typeface = Typeface.DEFAULT
-                    canvas.drawText(pause.subtitle, width / 2f, height * 0.93f, paint)
-                }
             } else {
                 appLogoBitmap?.let { logo ->
                     val size = 156f
@@ -76,8 +63,6 @@ class ScoreboardOverlayRenderer(private val context: Context) {
                 paint.typeface = Typeface.DEFAULT
                 canvas.drawText(pause?.subtitle ?: "Volvemos en instantes", width / 2f, height * 0.64f, paint)
             }
-
-            drawSponsorCorner(canvas, config, sponsorIndex, paint)
             return bitmap
         }
 
@@ -98,17 +83,17 @@ class ScoreboardOverlayRenderer(private val context: Context) {
         drawSponsorCorner(canvas, config, sponsorIndex, paint)
 
         if (config.bannerTextEnabled && config.bannerText.isNotBlank()) {
-            drawInfoTextBanner(canvas, config.bannerText.trim(), paint)
+            drawInfoTextBanner(canvas, config.bannerText.trim(), config.sponsorUris.isNotEmpty(), paint)
         }
 
         return bitmap
     }
 
-    private fun drawInfoTextBanner(canvas: Canvas, text: String, paint: Paint) {
+    private fun drawInfoTextBanner(canvas: Canvas, text: String, hasSponsor: Boolean, paint: Paint) {
         val h = 46f
-        val x = 28f
+        val x = if (hasSponsor) 246f else 28f
         val y = height - h - 22f
-        val w = width - 56f
+        val w = width - x - 28f
 
         paint.color = Color.argb(230, 0, 0, 0)
         canvas.drawRoundRect(RectF(x, y, x + w, y + h), 8f, 8f, paint)
@@ -335,14 +320,13 @@ class ScoreboardOverlayRenderer(private val context: Context) {
         }
     }
 
+    // Sponsor abajo a la izquierda SIN fondo oscuro ni bordes
     private fun drawSponsorCorner(canvas: Canvas, config: MatchConfig, index: Int, paint: Paint) {
         if (config.sponsorUris.isEmpty()) return
         val uri = config.sponsorUris[index % config.sponsorUris.size]
         val logo = loadMediaBitmap(uri, false) ?: return
-        val box = RectF(width - 216f, 24f, width - 24f, 118f)
-        paint.color = Color.argb(210, 0, 0, 0)
-        canvas.drawRoundRect(box, 10f, 10f, paint)
-        drawSmoothContained(canvas, logo, RectF(box.left + 8f, box.top + 8f, box.right - 8f, box.bottom - 8f), paint)
+        val dst = RectF(26f, height - 118f, 226f, height - 18f)
+        drawSmoothContained(canvas, logo, dst, paint)
     }
 
     private fun drawSmoothContained(canvas: Canvas, src: Bitmap, dst: RectF, paint: Paint) {
