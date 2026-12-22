@@ -41,6 +41,8 @@ class MegCamStreamController(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var surfaceReady = false
+    private var isDisposed = false
+    private var previewRetryAttempt = 0
     private var currentRtmpEndpoint: String? = null
     private var shouldStayLive = false
     private var reconnectAttempt = 0
@@ -49,36 +51,142 @@ class MegCamStreamController(
     private var lastOverlayArgs: Triple<MatchConfig, ScoreState, Int>? = null
     private var lastReplaySec: Int? = null
     private var manualRotationOffset: Int = 0
+    private var currentFacing: CameraHelper.Facing = CameraHelper.Facing.BACK
+    private var lastZoomLevel: Float = 1f
+    private var activeWidth: Int = 1920
+    private var activeHeight: Int = 1080
     private var currentZoomRange: Pair<Float, Float> = 1f to 4f
 
+    fun getActiveResolutionLabel(): String = if (activeWidth >= 1920) "1080p TV" else "720p HD"
+
     fun attachPreview(openGlView: OpenGlView) {
+        if (rtmpCamera2 != null) return
         val camera = RtmpCamera2(openGlView, this)
-        camera.streamClient.setReTries(8)
+        camera.streamClient.setReTries(10)
         rtmpCamera2 = camera
     }
 
+    private fun chooseBestPreviewSize(cam: RtmpCamera2): Pair<Int, Int> {
+        val list = runCatching {
+            if (currentFacing == CameraHelper.Facing.FRONT) cam.resolutionsFront else cam.resolutionsBack
+        }.getOrNull().orEmpty()
+
+        val has1080p = list.any {
+            (it.width == 1920 && it.height == 1080) || (it.width == 1080 && it.height == 1920)
+        }
+        if (has1080p) return 1920 to 1080
+
+        val has720p = list.any {
+            (it.width == 1280 && it.height == 720) || (it.width == 720 && it.height == 1280)
+        }
+        return if (has720p) 1280 to 720 else 1280 to 720
+    }
+
     fun onSurfaceReady() {
+        if (isDisposed) return
         surfaceReady = true
-        runCatching {
-            rtmpCamera2?.startPreview(CameraHelper.Facing.BACK)
-        }.onFailure {
-            runCatching { rtmpCamera2?.startPreview() }
+        previewRetryAttempt = 0
+        startPreviewSafely()
+    }
+
+    private fun startPreviewSafely() {
+        if (isDisposed || !surfaceReady) return
+        val cam = rtmpCamera2 ?: return
+        if (cam.isOnPreview) {
+            syncDisplayRotation()
+            reapplyOverlay()
+            return
+        }
+
+        val (w, h) = chooseBestPreviewSize(cam)
+        activeWidth = w
+        activeHeight = h
+
+        val started = runCatching {
+            cam.startPreview(currentFacing, w, h)
+            true
+        }.getOrElse {
+            runCatching {
+                cam.startPreview(currentFacing)
+                true
+            }.getOrDefault(false)
+        }
+
+        if (started) {
+            previewRetryAttempt = 0
+            mainHandler.postDelayed({
+                if (!isDisposed && surfaceReady) {
+                    syncDisplayRotation()
+                    setZoom(lastZoomLevel)
+                    reapplyOverlay()
+                }
+            }, 120L)
+        } else if (previewRetryAttempt < 4) {
+            previewRetryAttempt += 1
+            // Reintenta por si Camera2 todavía estaba cerrando la sesión anterior al entrar y salir rápido
+            mainHandler.postDelayed({ startPreviewSafely() }, 350L)
+        } else {
+            onStatusChange(ConnectionStatus.ERROR, "Cámara ocupada, reintentá")
         }
     }
 
     fun onSurfaceDestroyed() {
         surfaceReady = false
         overlayFilter = null
-        runCatching { rtmpCamera2?.stopPreview() }
+        mainHandler.removeCallbacksAndMessages(null)
+        val cam = rtmpCamera2 ?: return
+        if (!cam.isStreaming && !cam.isRecording) {
+            runCatching { cam.stopPreview() }
+        }
+    }
+
+    fun dispose() {
+        isDisposed = true
+        shouldStayLive = false
+        currentRtmpEndpoint = null
+        surfaceReady = false
+        overlayFilter = null
+        mainHandler.removeCallbacksAndMessages(null)
+        val cam = rtmpCamera2
+        rtmpCamera2 = null
+        if (cam != null) {
+            runCatching { if (cam.isStreaming) cam.stopStream() }
+            runCatching { if (cam.isRecording) cam.stopRecord() }
+            runCatching { if (cam.isOnPreview) cam.stopPreview() }
+        }
+        activeRecordingFile = null
+        recordingStartMs = 0L
     }
 
     fun switchCamera() {
-        runCatching { rtmpCamera2?.switchCamera() }
+        val cam = rtmpCamera2 ?: return
+        runCatching {
+            cam.switchCamera()
+            currentFacing = if (currentFacing == CameraHelper.Facing.BACK) {
+                CameraHelper.Facing.FRONT
+            } else {
+                CameraHelper.Facing.BACK
+            }
+            mainHandler.postDelayed({
+                if (!isDisposed && surfaceReady) {
+                    syncDisplayRotation()
+                    setZoom(lastZoomLevel)
+                    reapplyOverlay()
+                }
+            }, 180L)
+        }
     }
 
     fun getCurrentRotation(): Int {
         val base = runCatching { CameraHelper.getCameraOrientation(context) }.getOrDefault(0)
-        return (base + manualRotationOffset) % 360
+        return ((base + manualRotationOffset) % 360 + 360) % 360
+    }
+
+    fun syncDisplayRotation() {
+        val cam = rtmpCamera2 ?: return
+        if (!surfaceReady || isDisposed) return
+        val angle = getCurrentRotation()
+        runCatching { cam.glInterface.setRotation(angle) }
     }
 
     fun rotateCameraAngle(): Int {
@@ -89,12 +197,14 @@ class MegCamStreamController(
     }
 
     fun setZoom(zoomLevel: Float) {
+        lastZoomLevel = zoomLevel.coerceIn(1f, 4f)
         val cam = rtmpCamera2 ?: return
+        if (!cam.isOnPreview && !cam.isStreaming) return
         runCatching {
             val range = cam.zoomRange
             if (range != null) {
                 currentZoomRange = range.lower to range.upper
-                val normalized = ((zoomLevel - 1f) / 3f).coerceIn(0f, 1f)
+                val normalized = ((lastZoomLevel - 1f) / 3f).coerceIn(0f, 1f)
                 val target = range.lower + normalized * (range.upper - range.lower)
                 cam.setZoom(target.coerceIn(range.lower, range.upper))
             }
@@ -103,7 +213,9 @@ class MegCamStreamController(
 
     fun setAudioMuted(muted: Boolean) {
         val cam = rtmpCamera2 ?: return
-        if (muted) cam.disableAudio() else cam.enableAudio()
+        runCatching {
+            if (muted) cam.disableAudio() else cam.enableAudio()
+        }
     }
 
     fun updateOverlay(
@@ -115,7 +227,7 @@ class MegCamStreamController(
         lastOverlayArgs = Triple(config, state, sponsorIndex)
         lastReplaySec = replayBannerSeconds
         val cam = rtmpCamera2 ?: return
-        if (!surfaceReady) return // Evita pantalla negra o crash antes de crear la superficie OpenGL
+        if (!surfaceReady || isDisposed) return
         val bmp = overlayRenderer.renderOverlayBitmap(config, state, sponsorIndex, replayBannerSeconds)
         runCatching {
             val current = overlayFilter
@@ -139,6 +251,36 @@ class MegCamStreamController(
         updateOverlay(args.first, args.second, args.third, lastReplaySec)
     }
 
+    private fun prepareBestBroadcastProfile(cam: RtmpCamera2, rotation: Int): Boolean {
+        // Audio estándar TV / YouTube Live: 48 kHz, 192 kbps estéreo AAC con respaldo automático
+        val audioOk = runCatching { cam.prepareAudio(192 * 1024, 48000, true) }.getOrDefault(false) ||
+            runCatching { cam.prepareAudio(128 * 1024, 44100, true) }.getOrDefault(false) ||
+            runCatching { cam.prepareAudio() }.getOrDefault(false)
+        if (!audioOk) return false
+
+        // Video Full HD 1080p @ 30fps / 6 Mbps (ideal para YouTube y retransmisión en TV), keyframe cada 2s
+        val profiles = buildList {
+            if (activeWidth >= 1920) {
+                add(Triple(1920, 1080, 6000 * 1024))
+                add(Triple(1920, 1080, 4500 * 1024))
+            }
+            add(Triple(1280, 720, 3500 * 1024))
+            add(Triple(1280, 720, 2500 * 1024))
+        }
+
+        for ((w, h, bitrate) in profiles) {
+            val ok = runCatching {
+                cam.prepareVideo(w, h, 30, bitrate, 2, rotation)
+            }.getOrDefault(false)
+            if (ok) {
+                activeWidth = w
+                activeHeight = h
+                return true
+            }
+        }
+        return false
+    }
+
     fun startLiveOrRecord(
         fullRtmpUrl: String?,
         recordLocally: Boolean,
@@ -146,8 +288,7 @@ class MegCamStreamController(
     ): Boolean {
         val cam = rtmpCamera2 ?: return false
         val rotation = getCurrentRotation()
-        val audioOk = runCatching { cam.prepareAudio(128 * 1024, 44100, true) }.getOrDefault(false) || cam.prepareAudio()
-        val prepared = audioOk && cam.prepareVideo(1280, 720, 30, 2800 * 1024, rotation)
+        val prepared = prepareBestBroadcastProfile(cam, rotation)
         if (!prepared) {
             onStatusChange(ConnectionStatus.ERROR, "No se pudo preparar cámara o audio")
             return false
@@ -175,12 +316,17 @@ class MegCamStreamController(
             currentRtmpEndpoint = fullRtmpUrl
             shouldStayLive = true
             reconnectAttempt = 0
-            onStatusChange(ConnectionStatus.CONNECTING, null)
+            onStatusChange(ConnectionStatus.CONNECTING, getActiveResolutionLabel())
             cam.startStream(fullRtmpUrl)
         } else {
-            onStatusChange(ConnectionStatus.IDLE, "Grabando localmente")
+            onStatusChange(ConnectionStatus.IDLE, "Grabando ${getActiveResolutionLabel()}")
         }
-        mainHandler.postDelayed({ reapplyOverlay() }, 250L)
+        mainHandler.postDelayed({
+            if (!isDisposed) {
+                syncDisplayRotation()
+                reapplyOverlay()
+            }
+        }, 250L)
         return true
     }
 
@@ -190,8 +336,8 @@ class MegCamStreamController(
         mainHandler.removeCallbacksAndMessages(null)
         val cam = rtmpCamera2
         if (cam != null) {
-            if (cam.isStreaming) cam.stopStream()
-            if (cam.isRecording) cam.stopRecord()
+            runCatching { if (cam.isStreaming) cam.stopStream() }
+            runCatching { if (cam.isRecording) cam.stopRecord() }
         }
         val file = activeRecordingFile
         val duration = if (recordingStartMs > 0L) System.currentTimeMillis() - recordingStartMs else 0L
@@ -282,25 +428,25 @@ class MegCamStreamController(
 
     private fun scheduleReconnect() {
         val url = currentRtmpEndpoint ?: return
-        if (!shouldStayLive) return
+        if (!shouldStayLive || isDisposed) return
         reconnectAttempt += 1
         val delayMs = (reconnectAttempt * 2500L).coerceAtMost(15000L)
         onStatusChange(ConnectionStatus.RECONNECTING, "Reintento $reconnectAttempt")
         mainHandler.postDelayed({
-            if (shouldStayLive && rtmpCamera2?.isStreaming == false) {
+            if (shouldStayLive && !isDisposed && rtmpCamera2?.isStreaming == false) {
                 rtmpCamera2?.startStream(url)
             }
         }, delayMs)
     }
 
     override fun onConnectionStarted(url: String) {
-        mainHandler.post { onStatusChange(ConnectionStatus.CONNECTING, null) }
+        mainHandler.post { onStatusChange(ConnectionStatus.CONNECTING, getActiveResolutionLabel()) }
     }
 
     override fun onConnectionSuccess() {
         reconnectAttempt = 0
         mainHandler.post {
-            onStatusChange(ConnectionStatus.LIVE, null)
+            onStatusChange(ConnectionStatus.LIVE, getActiveResolutionLabel())
             reapplyOverlay()
         }
     }

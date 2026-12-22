@@ -10,8 +10,10 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceHolder
+import android.view.WindowManager
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -53,6 +56,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.megcam.app.data.*
 import com.megcam.app.remote.RemoteScoreboardServer
 import com.megcam.app.service.BroadcastForegroundService
@@ -124,6 +130,29 @@ private fun shortUriLabel(uriString: String?, isVideo: Boolean = false): String 
 
 class MainActivity : ComponentActivity() {
     private lateinit var prefs: SecurePreferences
+    private var isBroadcastModeActive = false
+
+    private fun applyImmersiveMode(enabled: Boolean) {
+        isBroadcastModeActive = enabled
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        if (enabled) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && isBroadcastModeActive) {
+            applyImmersiveMode(true)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -140,6 +169,7 @@ class MainActivity : ComponentActivity() {
                         } else {
                             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                         }
+                        applyImmersiveMode(landscape)
                     }
                 )
             }
@@ -818,12 +848,14 @@ private fun BroadcastScreen(
     onExit: () -> Unit
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     var isFullscreen by remember { mutableStateOf(false) }
     var micMuted by remember { mutableStateOf(false) }
     var micBeforeAdBreak by remember { mutableStateOf<Boolean?>(null) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var cameraRotationDeg by remember { mutableIntStateOf(0) }
     var isLiveOrRec by remember { mutableStateOf(false) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(ConnectionStatus.IDLE) }
     var statusDetail by remember { mutableStateOf<String?>(null) }
     var sponsorIndex by remember { mutableIntStateOf(0) }
@@ -963,11 +995,26 @@ private fun BroadcastScreen(
         runCatching { remoteServer.start() }
     }
 
+    LaunchedEffect(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
+        delay(120)
+        streamController.syncDisplayRotation()
+    }
+
+    BackHandler {
+        when {
+            showPauseDialog -> showPauseDialog = false
+            showTimerDialog -> showTimerDialog = false
+            showExitConfirmDialog -> showExitConfirmDialog = false
+            isFullscreen -> isFullscreen = false
+            isLiveOrRec -> showExitConfirmDialog = true
+            else -> onExit()
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
-            streamController.stopAll()
-            streamController.onSurfaceDestroyed()
             runCatching { remoteServer.stop() }
+            streamController.dispose()
         }
     }
 
@@ -1057,7 +1104,9 @@ private fun BroadcastScreen(
                                     surfaceVersion += 1
                                 }
 
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                    streamController.syncDisplayRotation()
+                                }
 
                                 override fun surfaceDestroyed(holder: SurfaceHolder) {
                                     streamController.onSurfaceDestroyed()
@@ -1115,33 +1164,90 @@ private fun BroadcastScreen(
                 )
             }
 
-            // Botón expandir / contraer pantalla completa en esquina superior derecha de la vista previa
+            // Botón expandir / contraer pantalla completa en esquina superior derecha (lejos de botones del sistema)
             IconButton(
                 onClick = { isFullscreen = !isFullscreen },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(34.dp)
-                    .background(Color.Black.copy(alpha = 0.72f), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    .padding(10.dp)
+                    .size(40.dp)
+                    .background(Color.Black.copy(alpha = 0.78f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
             ) {
                 Icon(
                     if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                     contentDescription = "Pantalla completa",
                     tint = MegYellow,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
-            if (activePause != null && isFullscreen) {
-                Button(
-                    onClick = {
-                        adLoopActive = false
-                        applyPauseSelection(null)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite),
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
-                ) { Text("DETENER PUBLICIDAD / VOLVER AL VIVO", fontWeight = FontWeight.Bold) }
+            // En vista completa del vivo: barra deslizadora de ZOOM, ángulo, repetir y minimizar (siempre dentro del área segura)
+            if (isFullscreen) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(16.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "ZOOM ${"%.1f".format(zoom)}x",
+                        color = MegYellow,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Slider(
+                        value = zoom,
+                        onValueChange = {
+                            zoom = it
+                            streamController.setZoom(it)
+                        },
+                        valueRange = 1f..4f,
+                        modifier = Modifier.weight(1f).height(26.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = MegYellow,
+                            activeTrackColor = MegYellow,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            cameraRotationDeg = streamController.rotateCameraAngle()
+                            noticeText = "Ángulo de cámara: $cameraRotationDeg°"
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MegElevated, contentColor = MegYellow)
+                    ) { Text("${cameraRotationDeg}°", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    if (activePause != null) {
+                        Button(
+                            onClick = {
+                                adLoopActive = false
+                                applyPauseSelection(null)
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(34.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite)
+                        ) { Text("Detener tanda", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    Button(
+                        onClick = { showPauseDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MegElevated, contentColor = MegWhite)
+                    ) { Text("⋯", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                    Button(
+                        onClick = { isFullscreen = false },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MegYellow, contentColor = MegBlack)
+                    ) { Text("Marcador", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
             }
         }
 
@@ -1162,7 +1268,10 @@ private fun BroadcastScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    TextButton(onClick = onExit, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    TextButton(
+                        onClick = { if (isLiveOrRec) showExitConfirmDialog = true else onExit() },
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) {
                         Text("< VOLVER", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(
@@ -1756,6 +1865,27 @@ private fun BroadcastScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showTimerDialog = false }) { Text("Cancelar", color = MegMuted) }
+            }
+        )
+    }
+
+    if (showExitConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitConfirmDialog = false },
+            containerColor = MegSurface,
+            title = { Text("¿Salir del vivo?", color = MegYellow, fontWeight = FontWeight.Bold) },
+            text = { Text("Estás transmitiendo o grabando. Si salís se va a detener la emisión.", color = MegWhite) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExitConfirmDialog = false
+                        onExit()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite)
+                ) { Text("Salir igual", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitConfirmDialog = false }) { Text("Seguir transmitiendo", color = MegGreen) }
             }
         )
     }

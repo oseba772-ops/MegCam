@@ -11,6 +11,12 @@ import java.io.File
 class ScoreboardOverlayRenderer(private val context: Context) {
     private val width = 1280
     private val height = 720
+    private val outputWidth = 1920
+    private val outputHeight = 1080
+    private val bitmapBuffers = Array(2) {
+        Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
+    }
+    private var bufferIndex = 0
     private val bitmapCache = mutableMapOf<String, Bitmap>()
     private val appLogoBitmap: Bitmap? by lazy {
         val opts = BitmapFactory.Options().apply {
@@ -26,13 +32,18 @@ class ScoreboardOverlayRenderer(private val context: Context) {
         sponsorIndex: Int,
         replayBannerSeconds: Int? = null
     ): Bitmap {
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val bitmap = bitmapBuffers[bufferIndex]
+        bufferIndex = (bufferIndex + 1) % bitmapBuffers.size
+        bitmap.eraseColor(Color.TRANSPARENT)
         val canvas = Canvas(bitmap)
+        canvas.save()
+        canvas.scale(outputWidth.toFloat() / width.toFloat(), outputHeight.toFloat() / height.toFloat())
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
         // Transición animada "REPETICIÓN" incrustada en el video transmitido y grabado
         if (replayBannerSeconds != null) {
             drawReplayBanner(canvas, replayBannerSeconds, paint)
+            canvas.restore()
             return bitmap
         }
 
@@ -63,6 +74,7 @@ class ScoreboardOverlayRenderer(private val context: Context) {
                 paint.typeface = Typeface.DEFAULT
                 canvas.drawText(pause?.subtitle ?: "Volvemos en instantes", width / 2f, height * 0.64f, paint)
             }
+            canvas.restore()
             return bitmap
         }
 
@@ -86,6 +98,7 @@ class ScoreboardOverlayRenderer(private val context: Context) {
             drawInfoTextBanner(canvas, config.bannerText.trim(), config.sponsorUris.isNotEmpty(), paint)
         }
 
+        canvas.restore()
         return bitmap
     }
 

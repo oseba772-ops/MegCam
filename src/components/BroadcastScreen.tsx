@@ -243,8 +243,18 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: mode }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: true,
+        video: {
+          facingMode: { ideal: mode },
+          width: { ideal: 1920, min: 1280 },
+          height: { ideal: 1080, min: 720 },
+          frameRate: { ideal: 30, max: 60 },
+        },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          sampleRate: 48000,
+          channelCount: 2,
+        },
       });
       mediaStreamRef.current = stream;
       const vid = videoElRef.current;
@@ -297,43 +307,42 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     });
   }, [micMuted]);
 
-  // Bucle de renderizado del canvas a 30fps (siempre activo con marcador TV, escudos, banners y tandas)
+  // Bucle de renderizado del canvas a 30fps (siempre activo al entrar o salir de pantalla completa)
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
     let rafId = 0;
     const draw = () => {
-      const now = performance.now();
-      if (goalFlashRef.current.active) {
-        const elapsed = (now - goalFlashStartRef.current) / 2600;
-        if (elapsed >= 1) goalFlashRef.current.active = false;
-        else goalFlashRef.current.progress = elapsed;
-      }
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (canvas && ctx) {
+        const now = performance.now();
+        if (goalFlashRef.current.active) {
+          const elapsed = (now - goalFlashStartRef.current) / 2600;
+          if (elapsed >= 1) goalFlashRef.current.active = false;
+          else goalFlashRef.current.progress = elapsed;
+        }
 
-      const vid = videoElRef.current;
-      const src = cameraActive && vid && vid.readyState >= 2 && vid.videoWidth > 0 ? vid : backdropRef.current;
-      drawBroadcastFrame(
-        ctx,
-        canvas.width,
-        canvas.height,
-        configRef.current,
-        scoreRef.current,
-        src,
-        zoomRef.current,
-        sponsorIdxRef.current,
-        replayStateRef.current,
-        goalFlashRef.current,
-        cameraRotationRef.current,
-        mirrorCameraRef.current
-      );
+        const vid = videoElRef.current;
+        const src = cameraActive && vid && vid.readyState >= 2 && vid.videoWidth > 0 ? vid : backdropRef.current;
+        drawBroadcastFrame(
+          ctx,
+          canvas.width,
+          canvas.height,
+          configRef.current,
+          scoreRef.current,
+          src,
+          zoomRef.current,
+          sponsorIdxRef.current,
+          replayStateRef.current,
+          goalFlashRef.current,
+          cameraRotationRef.current,
+          mirrorCameraRef.current
+        );
+      }
       rafId = requestAnimationFrame(draw);
     };
     draw();
     return () => cancelAnimationFrame(rafId);
-  }, [cameraActive]);
+  }, [cameraActive, isFullscreen]);
 
   // Buffer circular automático de repeticiones (siempre grabando los últimos ~20s con cabecera WebM válida)
   useEffect(() => {
@@ -351,7 +360,11 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         const canvasStream = canvas.captureStream(30);
         const audioTracks = mediaStreamRef.current?.getAudioTracks() ?? [];
         const combined = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
-        const recorder = new MediaRecorder(combined, { mimeType: chosenMime, videoBitsPerSecond: 2_600_000 });
+        const recorder = new MediaRecorder(combined, {
+          mimeType: chosenMime,
+          videoBitsPerSecond: 4_500_000,
+          audioBitsPerSecond: 192_000,
+        });
         const slot: RollingSlot = { recorder, chunks: [], startedAt: Date.now() };
         recorder.ondataavailable = (ev) => {
           if (ev.data.size > 0) slot.chunks.push(ev.data);
@@ -593,7 +606,11 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
       mainChunksRef.current = [];
       mainRecordStartRef.current = Date.now();
 
-      const recorder = new MediaRecorder(combined, { mimeType: chosenMime, videoBitsPerSecond: 3_000_000 });
+      const recorder = new MediaRecorder(combined, {
+        mimeType: chosenMime,
+        videoBitsPerSecond: 6_000_000,
+        audioBitsPerSecond: 192_000,
+      });
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) mainChunksRef.current.push(ev.data);
       };
@@ -807,61 +824,30 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         </div>
       )}
 
-      {/* MODO PANTALLA COMPLETA (cámara, marcador TV, banner, escudos, sponsors y pausas 100% sin tapar) */}
-      {isFullscreen ? (
-        <div className="relative flex-1 bg-black">
-          <canvas ref={canvasRef} width={1280} height={720} className="h-full w-full object-contain" />
-          <div className="absolute right-3 bottom-3 z-30 flex items-center gap-2">
-            {activePause && (
-              <button
-                onClick={() => {
-                  setAdLoopActive(false);
-                  selectPauseScreen(null);
-                }}
-                className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#DB3D36] px-3.5 text-xs font-bold text-white"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-                Detener publicidad
-              </button>
-            )}
-            <button
-              onClick={() => triggerReplay(replayDuration)}
-              disabled={isReplaying}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#FFD738] px-3 text-xs font-bold text-black disabled:opacity-50"
-            >
-              <Repeat className="h-4 w-4" />
-              Rep. {replayDuration}s
-            </button>
-            <button
-              onClick={() => setShowMenuDrawer(true)}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-white/25 bg-black/80 text-white"
-              aria-label="Más opciones"
-            >
-              <MoreHorizontal className="h-5 w-5" />
-            </button>
-            <button
-              onClick={() => setIsFullscreen(false)}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-white/25 bg-black/80 text-[#FFD738]"
-              aria-label="Salir de pantalla completa"
-            >
-              <Minimize2 className="h-5 w-5" />
-            </button>
-          </div>
-        </div>
-      ) : (
-        /* MODO CONSOLA DE TRANSMISIÓN (ordenado como la referencia: vista previa arriba-izq, remoto y menú ⋯ arriba-der, cronómetro medio, 2 tarjetas gigantes +/- y barra inferior) */
-        <>
-          <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto p-3 sm:p-4">
-            {/* FILA SUPERIOR: Vista previa 16:9 SIN TAPAR (izq) + Volver / Remoto / ⋯ + Mic / Cronómetro (der) */}
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-              {/* Vista previa 16:9 */}
-              <div className="relative overflow-hidden rounded-xl border border-[#2A2E37] bg-black lg:col-span-5">
-                <div className="aspect-video w-full">
-                  <canvas ref={canvasRef} width={1280} height={720} className="h-full w-full object-contain" />
-                </div>
+      {/* MODO CONSOLA + PANTALLA COMPLETA sobre un ÚNICO <canvas> 1920x1080 siempre montado (evita cortes de grabación y cámara negra) */}
+      <div className="flex flex-1 flex-col gap-2.5 overflow-y-auto p-3 sm:p-4">
+        {/* FILA SUPERIOR: Vista previa 16:9 SIN TAPAR (izq) + Volver / Remoto / ⋯ + Mic / Cronómetro (der) */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          {/* Vista previa 16:9 — en pantalla completa ocupa fixed inset-0 sin desmontar el canvas */}
+          <div
+            className={
+              isFullscreen
+                ? 'fixed inset-0 z-40 flex items-center justify-center bg-black'
+                : 'relative overflow-hidden rounded-xl border border-[#2A2E37] bg-black lg:col-span-5'
+            }
+          >
+            <div className={isFullscreen ? 'h-full w-full' : 'aspect-video w-full'}>
+              <canvas ref={canvasRef} width={1920} height={1080} className="h-full w-full object-contain" />
+            </div>
+
+            {!isFullscreen ? (
+              <>
                 <button
-                  onClick={() => setIsFullscreen(true)}
-                  className="absolute right-2 top-2 inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/75 text-white border border-white/25 hover:border-[#FFD738]"
+                  onClick={() => {
+                    setIsFullscreen(true);
+                    document.documentElement.requestFullscreen?.().catch(() => {});
+                  }}
+                  className="absolute right-2 top-2 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/25 bg-black/75 text-white hover:border-[#FFD738]"
                   aria-label="Pantalla completa"
                   title="Ver en pantalla completa"
                 >
@@ -881,7 +867,78 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
                     Activar cámara
                   </button>
                 )}
+              </>
+            ) : (
+              <div className="absolute inset-x-3 bottom-3 z-30 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/20 bg-black/80 px-3 py-2 backdrop-blur-sm">
+                {/* Barra deslizadora de ZOOM dentro del vivo */}
+                <div className="flex min-w-[180px] flex-1 max-w-sm items-center gap-2.5">
+                  <ZoomIn className="h-4 w-4 shrink-0 text-[#FFD738]" />
+                  <input
+                    type="range"
+                    min={1}
+                    max={4}
+                    step={0.1}
+                    value={zoom}
+                    onChange={(e) => setZoom(parseFloat(e.target.value))}
+                    aria-label="Zoom de cámara en pantalla completa"
+                    className="meg-slider flex-1 cursor-pointer accent-[#FFD738]"
+                  />
+                  <span className="font-mono-tabular w-9 text-right text-xs font-bold text-[#FFD738]">
+                    {zoom.toFixed(1)}x
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setCameraRotation((r) => (r + 90) % 360)}
+                    className="inline-flex h-10 items-center gap-1 rounded-lg border border-white/20 bg-[#14161A] px-2.5 text-xs font-bold text-[#FFD738]"
+                    title="Rotar ángulo de cámara"
+                  >
+                    <RotateCw className="h-4 w-4" />
+                    {cameraRotation}°
+                  </button>
+                  {activePause && (
+                    <button
+                      onClick={() => {
+                        setAdLoopActive(false);
+                        selectPauseScreen(null);
+                      }}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#DB3D36] px-3.5 text-xs font-bold text-white"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                      Detener publicidad
+                    </button>
+                  )}
+                  <button
+                    onClick={() => triggerReplay(replayDuration)}
+                    disabled={isReplaying}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#FFD738] px-3 text-xs font-bold text-black disabled:opacity-50"
+                  >
+                    <Repeat className="h-4 w-4" />
+                    Rep. {replayDuration}s
+                  </button>
+                  <button
+                    onClick={() => setShowMenuDrawer(true)}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-white/25 bg-black/80 text-white"
+                    aria-label="Más opciones"
+                  >
+                    <MoreHorizontal className="h-5 w-5" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      setIsFullscreen(false);
+                      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+                    }}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#FFD738]/70 bg-[#FFD738] px-3 text-xs font-bold text-black"
+                    aria-label="Volver al marcador"
+                  >
+                    <Minimize2 className="h-4 w-4" />
+                    Marcador
+                  </button>
+                </div>
               </div>
+            )}
+          </div>
 
               {/* Panel derecho superior: Controles principales */}
               <div className="flex flex-col justify-between gap-2.5 lg:col-span-7">
@@ -1275,8 +1332,6 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
               </span>
             </div>
           </footer>
-        </>
-      )}
 
       {/* MENÚ LATERAL DE TRES PUNTOS (⋯) — Estilo, Pantalla de descanso / Tanda con Imagen o Video, Texto y Patrocinadores */}
       {showMenuDrawer && (
