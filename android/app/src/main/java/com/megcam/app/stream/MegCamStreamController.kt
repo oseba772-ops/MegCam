@@ -115,22 +115,30 @@ class MegCamStreamController(
             return
         }
 
-        val (w, h) = chooseBestPreviewSize(cam)
+        val (rawW, rawH) = chooseBestPreviewSize(cam)
+        val w = maxOf(rawW, rawH)
+        val h = minOf(rawW, rawH)
         activeWidth = w
         activeHeight = h
+        val baseRotation = getBaseLandscapeRotation()
 
         val started = runCatching {
-            cam.startPreview(currentFacing, w, h)
+            cam.startPreview(currentFacing, w, h, baseRotation)
             true
         }.getOrElse {
             runCatching {
-                cam.startPreview(currentFacing)
+                cam.startPreview(currentFacing, w, h)
                 true
-            }.getOrElse { err ->
-                if (previewRetryAttempt >= 4) {
-                    onStatusChange(ConnectionStatus.ERROR, "Cámara no disponible (${err.javaClass.simpleName})")
+            }.getOrElse {
+                runCatching {
+                    cam.startPreview(currentFacing)
+                    true
+                }.getOrElse { err ->
+                    if (previewRetryAttempt >= 4) {
+                        onStatusChange(ConnectionStatus.ERROR, "Cámara no disponible (${err.javaClass.simpleName})")
+                    }
+                    false
                 }
-                false
             }
         }
 
@@ -198,8 +206,28 @@ class MegCamStreamController(
         }
     }
 
+    /**
+     * Rotación base del sensor para el encoder en horizontal fija (landscape).
+     * NUNCA devuelve 90° ni 270°, porque RootEncoder (VideoEncoder) intercambia width/height
+     * a vertical (1080x1920 / 720x1280) cuando recibe 90° o 270° y YouTube cambia el vivo a vertical.
+     */
+    private fun getBaseLandscapeRotation(): Int {
+        val sensor = runCatching { CameraHelper.getCameraOrientation(context) }.getOrDefault(0)
+        return if (sensor == 180) 180 else 0
+    }
+
+    /**
+     * Fórmula interna exacta de RootEncoder (Camera2Base.java):
+     * glInterface.setRotation(rotation == 0 ? 270 : rotation - 90)
+     * Pasar 0° directamente a setRotation() gira la imagen 90° (vertical) en el preview y en YouTube.
+     */
+    private fun getGlRotation(): Int {
+        val base = getBaseLandscapeRotation()
+        val glBase = if (base == 0) 270 else (base - 90 + 360) % 360
+        return (glBase + manualRotationOffset) % 360
+    }
+
     fun getCurrentRotation(): Int {
-        // La pantalla de transmisión está bloqueada en HORIZONTAL FIJA (landscape), base 0° + ajuste manual del usuario
         return ((manualRotationOffset % 360) + 360) % 360
     }
 
@@ -207,8 +235,12 @@ class MegCamStreamController(
         val cam = rtmpCamera2 ?: return
         if (!surfaceReady || isDisposed) return
         if (!runCatching { cam.isOnPreview || cam.isStreaming }.getOrDefault(false)) return
-        val angle = getCurrentRotation()
-        runCatching { cam.glInterface.setRotation(angle) }
+        val w = maxOf(activeWidth, activeHeight)
+        val h = minOf(activeWidth, activeHeight)
+        runCatching {
+            cam.glInterface.setEncoderSize(w, h)
+            cam.glInterface.setRotation(getGlRotation())
+        }
     }
 
     fun rotateCameraAngle(): Int {
@@ -311,16 +343,19 @@ class MegCamStreamController(
         }
     }
 
-    private fun prepareBestBroadcastProfile(cam: RtmpCamera2, rotation: Int): Boolean {
+    private fun prepareBestBroadcastProfile(cam: RtmpCamera2): Boolean {
         // Audio estándar TV / YouTube Live: 48 kHz, 192 kbps estéreo AAC con respaldo automático
         val audioOk = runCatching { cam.prepareAudio(192 * 1024, 48000, true) }.getOrDefault(false) ||
             runCatching { cam.prepareAudio(128 * 1024, 44100, true) }.getOrDefault(false) ||
             runCatching { cam.prepareAudio() }.getOrDefault(false)
         if (!audioOk) return false
 
+        // Forzar siempre 0° o 180° en prepareVideo para que el stream RTMP hacia YouTube sea 100% horizontal 16:9
+        val encoderRotation = getBaseLandscapeRotation()
+
         // Video Full HD 1080p @ 30fps / 6 Mbps (ideal para YouTube -> TV), keyframe cada 2s
         val profiles = buildList {
-            if (activeWidth >= 1920) {
+            if (maxOf(activeWidth, activeHeight) >= 1920) {
                 add(Triple(1920, 1080, 6000 * 1024))
                 add(Triple(1920, 1080, 4500 * 1024))
             }
@@ -329,12 +364,18 @@ class MegCamStreamController(
         }
 
         for ((w, h, bitrate) in profiles) {
+            val landscapeW = maxOf(w, h)
+            val landscapeH = minOf(w, h)
             val ok = runCatching {
-                cam.prepareVideo(w, h, 30, bitrate, 2, rotation)
+                cam.prepareVideo(landscapeW, landscapeH, 30, bitrate, 2, encoderRotation)
             }.getOrDefault(false)
             if (ok) {
-                activeWidth = w
-                activeHeight = h
+                activeWidth = landscapeW
+                activeHeight = landscapeH
+                runCatching {
+                    cam.glInterface.setEncoderSize(landscapeW, landscapeH)
+                    cam.glInterface.setRotation(getGlRotation())
+                }
                 return true
             }
         }
@@ -348,8 +389,7 @@ class MegCamStreamController(
     ): Boolean {
         val cam = rtmpCamera2 ?: return false
         return runCatching {
-            val rotation = getCurrentRotation()
-            val prepared = prepareBestBroadcastProfile(cam, rotation)
+            val prepared = prepareBestBroadcastProfile(cam)
             if (!prepared) {
                 onStatusChange(ConnectionStatus.ERROR, "No se pudo preparar cámara o audio")
                 return@runCatching false
@@ -523,6 +563,7 @@ class MegCamStreamController(
         reconnectAttempt = 0
         mainHandler.post {
             onStatusChange(ConnectionStatus.LIVE, getActiveResolutionLabel())
+            syncDisplayRotation()
             reapplyOverlay()
         }
     }
