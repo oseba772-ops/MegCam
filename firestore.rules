@@ -1,0 +1,245 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(id) {
+      return id is string && id.size() == 6 && id.matches('^[0-9]{6}$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedInt(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidRemoteRoomKeys(data) {
+      return data.keys().hasAll([
+        'roomId', 'ownerId', 'ownerName', 'mode', 'isLive', 'micMuted', 'activePauseId',
+        'newsTheme', 'channelName', 'location', 'headline', 'subheadline', 'lowerThirdVisible',
+        'speakerName', 'speakerRole', 'speakerVisible', 'tickerText', 'tickerEnabled', 'breakingActive',
+        'sportId', 'sportName', 'homeName', 'homeShort', 'homeColor', 'awayName', 'awayShort', 'awayColor',
+        'homeScore', 'awayScore', 'homeDisplay', 'awayDisplay', 'period', 'periodLabel',
+        'addedTimeMinutes', 'timerSeconds', 'timerRunning',
+        'lastCommandSeq', 'lastCommandType', 'lastCommandTeam', 'lastCommandDelta', 'lastCommandWicket',
+        'lastUpdatedBy', 'sportsBannerEnabled', 'sportsBannerText', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'roomId', 'ownerId', 'ownerName', 'mode', 'isLive', 'micMuted', 'activePauseId',
+        'newsTheme', 'channelName', 'location', 'headline', 'subheadline', 'lowerThirdVisible',
+        'speakerName', 'speakerRole', 'speakerVisible', 'tickerText', 'tickerEnabled', 'breakingActive',
+        'sportId', 'sportName', 'homeName', 'homeShort', 'homeColor', 'awayName', 'awayShort', 'awayColor',
+        'homeScore', 'awayScore', 'homeDisplay', 'awayDisplay', 'period', 'periodLabel',
+        'addedTimeMinutes', 'timerSeconds', 'timerRunning',
+        'lastCommandSeq', 'lastCommandType', 'lastCommandTeam', 'lastCommandDelta', 'lastCommandWicket',
+        'lastUpdatedBy', 'sportsBannerEnabled', 'sportsBannerText', 'createdAt', 'updatedAt'
+      ]);
+    }
+
+    function isValidRemoteRoom(data) {
+      return isValidRemoteRoomKeys(data)
+        && isValidRoomCode(data.roomId)
+        && isBoundedString(data.ownerId, 1, 128)
+        && isBoundedString(data.ownerName, 0, 80)
+        && data.mode in ['news', 'sports']
+        && data.isLive is bool
+        && data.micMuted is bool
+        && isBoundedInt(data.activePauseId, 0, 4)
+        && data.newsTheme in ['noticiero', 'corporativo', 'urgente', 'entrevista']
+        && isBoundedString(data.channelName, 0, 40)
+        && isBoundedString(data.location, 0, 60)
+        && isBoundedString(data.headline, 0, 160)
+        && isBoundedString(data.subheadline, 0, 220)
+        && data.lowerThirdVisible is bool
+        && isBoundedString(data.speakerName, 0, 80)
+        && isBoundedString(data.speakerRole, 0, 100)
+        && data.speakerVisible is bool
+        && isBoundedString(data.tickerText, 0, 500)
+        && data.tickerEnabled is bool
+        && data.breakingActive is bool
+        && isBoundedString(data.sportId, 0, 32)
+        && isBoundedString(data.sportName, 0, 40)
+        && isBoundedString(data.homeName, 0, 60)
+        && isBoundedString(data.homeShort, 0, 10)
+        && isBoundedString(data.homeColor, 0, 16)
+        && isBoundedString(data.awayName, 0, 60)
+        && isBoundedString(data.awayShort, 0, 10)
+        && isBoundedString(data.awayColor, 0, 16)
+        && isBoundedInt(data.homeScore, 0, 999)
+        && isBoundedInt(data.awayScore, 0, 999)
+        && isBoundedString(data.homeDisplay, 0, 20)
+        && isBoundedString(data.awayDisplay, 0, 20)
+        && isBoundedInt(data.period, 1, 20)
+        && isBoundedString(data.periodLabel, 0, 30)
+        && isBoundedInt(data.addedTimeMinutes, 0, 30)
+        && isBoundedInt(data.timerSeconds, 0, 36000)
+        && data.timerRunning is bool
+        && isBoundedInt(data.lastCommandSeq, 0, 1000000000)
+        && data.lastCommandType in [
+          'none', 'news_update', 'sports_score', 'sports_period',
+          'sports_added_time', 'timer_toggle', 'timer_reset', 'pause', 'mic_toggle', 'banner_update'
+        ]
+        && data.lastCommandTeam in ['none', 'home', 'away']
+        && isBoundedInt(data.lastCommandDelta, -50, 50)
+        && data.lastCommandWicket is bool
+        && isBoundedString(data.lastUpdatedBy, 1, 128)
+        && data.lastUpdatedBy == request.auth.uid
+        && data.sportsBannerEnabled is bool
+        && isBoundedString(data.sportsBannerText, 0, 220)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHeadline(data) {
+      return data.keys().hasAll(['title', 'subtitle', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'subtitle', 'createdBy', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.title, 1, 160)
+        && isBoundedString(data.subtitle, 0, 220)
+        && isBoundedString(data.createdBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /remoteRooms/{roomId} {
+      // Any verified user who knows the exact 6-digit room code can read the room snapshot (zero PII stored)
+      allow get: if isVerified() && isValidRoomCode(roomId);
+
+      // Listing rooms is strictly scoped to rooms owned by the authenticated user (prevents scraping codes)
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+
+      // Only the verified owner can create a room with their own UID and server timestamps
+      allow create: if isVerified()
+        && isValidRoomCode(roomId)
+        && isValidRemoteRoom(incoming())
+        && incoming().roomId == roomId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Action-based update rules: always validated by isValidRemoteRoom + immutable owner/room/createdAt
+      allow update: if isVerified()
+        && isValidRoomCode(roomId)
+        && isValidRemoteRoom(incoming())
+        && incoming().roomId == existing().roomId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Host full studio sync & lifecycle control
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'mode', 'isLive', 'micMuted', 'activePauseId',
+              'newsTheme', 'channelName', 'location', 'headline', 'subheadline', 'lowerThirdVisible',
+              'speakerName', 'speakerRole', 'speakerVisible', 'tickerText', 'tickerEnabled', 'breakingActive',
+              'sportId', 'sportName', 'homeName', 'homeShort', 'homeColor', 'awayName', 'awayShort', 'awayColor',
+              'homeScore', 'awayScore', 'homeDisplay', 'awayDisplay', 'period', 'periodLabel',
+              'addedTimeMinutes', 'timerSeconds', 'timerRunning',
+              'lastUpdatedBy', 'sportsBannerEnabled', 'sportsBannerText', 'updatedAt'
+            ])
+          )
+          // Action 2: Remote assistant updates Eventos / Noticias controls while room is live
+          || (
+            existing().isLive == true
+            && incoming().lastCommandSeq == existing().lastCommandSeq + 1
+            && incoming().lastCommandType == 'news_update'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'newsTheme', 'channelName', 'location', 'headline', 'subheadline', 'lowerThirdVisible',
+              'speakerName', 'speakerRole', 'speakerVisible', 'tickerText', 'tickerEnabled', 'breakingActive',
+              'lastCommandSeq', 'lastCommandType', 'lastCommandTeam', 'lastCommandDelta', 'lastCommandWicket',
+              'lastUpdatedBy', 'updatedAt'
+            ])
+          )
+          // Action 3: Remote assistant controls mic / ad break pauses / sports banner while room is live
+          || (
+            existing().isLive == true
+            && incoming().lastCommandSeq == existing().lastCommandSeq + 1
+            && incoming().lastCommandType in ['pause', 'mic_toggle', 'banner_update']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'micMuted', 'activePauseId', 'sportsBannerEnabled', 'sportsBannerText',
+              'lastCommandSeq', 'lastCommandType', 'lastCommandTeam', 'lastCommandDelta', 'lastCommandWicket',
+              'lastUpdatedBy', 'updatedAt'
+            ])
+          )
+          // Action 4: Remote assistant sends atomic sports scoreboard command while room is live
+          || (
+            existing().isLive == true
+            && incoming().lastCommandSeq == existing().lastCommandSeq + 1
+            && incoming().lastCommandType in ['sports_score', 'sports_period', 'sports_added_time', 'timer_toggle', 'timer_reset']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastCommandSeq', 'lastCommandType', 'lastCommandTeam', 'lastCommandDelta', 'lastCommandWicket',
+              'lastUpdatedBy', 'updatedAt'
+            ])
+          )
+        );
+
+      // Only the room owner can delete a room
+      allow delete: if isVerified() && isValidRoomCode(roomId) && existing().ownerId == request.auth.uid;
+
+      // Subcollection: shared headline queue (Master Gate checks parent room exists and is live)
+      match /headlines/{headlineId} {
+        allow get: if isVerified() && isValidRoomCode(roomId) && isValidId(headlineId)
+          && exists(/databases/$(database)/documents/remoteRooms/$(roomId));
+
+        allow list: if isVerified() && isValidRoomCode(roomId)
+          && exists(/databases/$(database)/documents/remoteRooms/$(roomId));
+
+        allow create: if isVerified()
+          && isValidRoomCode(roomId)
+          && isValidId(headlineId)
+          && isValidHeadline(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/remoteRooms/$(roomId))
+          && get(/databases/$(database)/documents/remoteRooms/$(roomId)).data.isLive == true;
+
+        allow update: if isVerified()
+          && isValidRoomCode(roomId)
+          && isValidId(headlineId)
+          && isValidHeadline(incoming())
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'updatedAt'])
+          && exists(/databases/$(database)/documents/remoteRooms/$(roomId))
+          && get(/databases/$(database)/documents/remoteRooms/$(roomId)).data.isLive == true;
+
+        allow delete: if isVerified()
+          && isValidRoomCode(roomId)
+          && isValidId(headlineId)
+          && exists(/databases/$(database)/documents/remoteRooms/$(roomId))
+          && (
+            existing().createdBy == request.auth.uid
+            || get(/databases/$(database)/documents/remoteRooms/$(roomId)).data.ownerId == request.auth.uid
+          );
+      }
+    }
+  }
+}

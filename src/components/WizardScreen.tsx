@@ -380,7 +380,7 @@ export function WizardScreen({
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <h3 className="text-base font-semibold text-white">Grabar mientras transmite</h3>
-                    <p className="mt-0.5 text-xs text-[#9CA3AF]">Copia local con marcador incrustado.</p>
+                    <p className="mt-0.5 text-xs text-[#9CA3AF]">Apagado por defecto para no llenar tu almacenamiento.</p>
                   </div>
                   <button
                     type="button"

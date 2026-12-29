@@ -1,0 +1,320 @@
+{
+  "entities": {
+    "RemoteRoom": {
+      "title": "RemoteRoom",
+      "description": "Sala de control remoto en tiempo real para transmisiones MegCam (Eventos/Noticias y Deportes) por internet o 4G/5G mediante código de 6 dígitos.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Código numérico de sala de 6 dígitos",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID del conductor/propietario de la transmisión",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Nombre visible del conductor (sin datos personales)",
+          "maxLength": 80
+        },
+        "mode": {
+          "type": "string",
+          "description": "Modo de estudio activo",
+          "enum": ["news", "sports"]
+        },
+        "isLive": {
+          "type": "boolean",
+          "description": "Indica si la sala está activa para control remoto"
+        },
+        "micMuted": {
+          "type": "boolean",
+          "description": "Estado de silencio del micrófono principal"
+        },
+        "activePauseId": {
+          "type": "integer",
+          "description": "0 = en vivo, 1..4 = pausa o tanda publicitaria activa"
+        },
+        "newsTheme": {
+          "type": "string",
+          "description": "Tema visual de Eventos / Noticias",
+          "enum": ["noticiero", "corporativo", "urgente", "entrevista"]
+        },
+        "channelName": {
+          "type": "string",
+          "description": "Nombre corto del canal o evento",
+          "maxLength": 40
+        },
+        "location": {
+          "type": "string",
+          "description": "Ubicación o ciudad en pantalla",
+          "maxLength": 60
+        },
+        "headline": {
+          "type": "string",
+          "description": "Titular principal del zócalo",
+          "maxLength": 160
+        },
+        "subheadline": {
+          "type": "string",
+          "description": "Subtítulo o bajada del zócalo",
+          "maxLength": 220
+        },
+        "lowerThirdVisible": {
+          "type": "boolean",
+          "description": "Visibilidad del zócalo principal"
+        },
+        "speakerName": {
+          "type": "string",
+          "description": "Nombre del orador o invitado",
+          "maxLength": 80
+        },
+        "speakerRole": {
+          "type": "string",
+          "description": "Cargo o rol del orador o invitado",
+          "maxLength": 100
+        },
+        "speakerVisible": {
+          "type": "boolean",
+          "description": "Visibilidad de la placa de orador"
+        },
+        "tickerText": {
+          "type": "string",
+          "description": "Texto continuo de la marquesina inferior",
+          "maxLength": 500
+        },
+        "tickerEnabled": {
+          "type": "boolean",
+          "description": "Visibilidad de la marquesina inferior"
+        },
+        "breakingActive": {
+          "type": "boolean",
+          "description": "Bandera de Último Momento"
+        },
+        "sportId": {
+          "type": "string",
+          "description": "Identificador del deporte activo",
+          "maxLength": 32
+        },
+        "sportName": {
+          "type": "string",
+          "description": "Nombre visible del deporte activo",
+          "maxLength": 40
+        },
+        "homeName": {
+          "type": "string",
+          "description": "Nombre del equipo local",
+          "maxLength": 60
+        },
+        "homeShort": {
+          "type": "string",
+          "description": "Sigla del equipo local",
+          "maxLength": 10
+        },
+        "homeColor": {
+          "type": "string",
+          "description": "Color hexadecimal del equipo local",
+          "maxLength": 16
+        },
+        "awayName": {
+          "type": "string",
+          "description": "Nombre del equipo visitante",
+          "maxLength": 60
+        },
+        "awayShort": {
+          "type": "string",
+          "description": "Sigla del equipo visitante",
+          "maxLength": 10
+        },
+        "awayColor": {
+          "type": "string",
+          "description": "Color hexadecimal del equipo visitante",
+          "maxLength": 16
+        },
+        "homeScore": {
+          "type": "integer",
+          "description": "Puntaje local"
+        },
+        "awayScore": {
+          "type": "integer",
+          "description": "Puntaje visitante"
+        },
+        "homeDisplay": {
+          "type": "string",
+          "description": "Puntaje local formateado",
+          "maxLength": 20
+        },
+        "awayDisplay": {
+          "type": "string",
+          "description": "Puntaje visitante formateado",
+          "maxLength": 20
+        },
+        "period": {
+          "type": "integer",
+          "description": "Período o set actual"
+        },
+        "periodLabel": {
+          "type": "string",
+          "description": "Etiqueta del período o set",
+          "maxLength": 30
+        },
+        "addedTimeMinutes": {
+          "type": "integer",
+          "description": "Minutos agregados o descuento"
+        },
+        "timerSeconds": {
+          "type": "integer",
+          "description": "Segundos actuales del reloj"
+        },
+        "timerRunning": {
+          "type": "boolean",
+          "description": "Indica si el reloj está corriendo"
+        },
+        "lastCommandSeq": {
+          "type": "integer",
+          "description": "Secuencia incremental de comandos del asistente"
+        },
+        "lastCommandType": {
+          "type": "string",
+          "description": "Tipo del último comando remoto",
+          "enum": ["none", "news_update", "sports_score", "sports_period", "sports_added_time", "timer_toggle", "timer_reset", "pause", "mic_toggle", "banner_update"]
+        },
+        "lastCommandTeam": {
+          "type": "string",
+          "description": "Equipo afectado por el comando",
+          "enum": ["none", "home", "away"]
+        },
+        "lastCommandDelta": {
+          "type": "integer",
+          "description": "Incremento o decremento del último comando"
+        },
+        "lastCommandWicket": {
+          "type": "boolean",
+          "description": "Indica si el comando deportivo fue wicket"
+        },
+        "lastUpdatedBy": {
+          "type": "string",
+          "description": "UID del último usuario que actualizó la sala",
+          "maxLength": 128
+        },
+        "sportsBannerEnabled": {
+          "type": "boolean",
+          "description": "Visibilidad del banner de texto en modo deportes"
+        },
+        "sportsBannerText": {
+          "type": "string",
+          "description": "Texto del banner en modo deportes",
+          "maxLength": 220
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Marca temporal de creación validada por servidor"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Marca temporal de última actualización validada por servidor"
+        }
+      },
+      "required": [
+        "roomId",
+        "ownerId",
+        "ownerName",
+        "mode",
+        "isLive",
+        "micMuted",
+        "activePauseId",
+        "newsTheme",
+        "channelName",
+        "location",
+        "headline",
+        "subheadline",
+        "lowerThirdVisible",
+        "speakerName",
+        "speakerRole",
+        "speakerVisible",
+        "tickerText",
+        "tickerEnabled",
+        "breakingActive",
+        "sportId",
+        "sportName",
+        "homeName",
+        "homeShort",
+        "homeColor",
+        "awayName",
+        "awayShort",
+        "awayColor",
+        "homeScore",
+        "awayScore",
+        "homeDisplay",
+        "awayDisplay",
+        "period",
+        "periodLabel",
+        "addedTimeMinutes",
+        "timerSeconds",
+        "timerRunning",
+        "lastCommandSeq",
+        "lastCommandType",
+        "lastCommandTeam",
+        "lastCommandDelta",
+        "lastCommandWicket",
+        "lastUpdatedBy",
+        "sportsBannerEnabled",
+        "sportsBannerText",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomHeadline": {
+      "title": "RoomHeadline",
+      "description": "Titular guardado en la cola compartida de una sala de Eventos / Noticias.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Texto del titular",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Bajada opcional",
+          "maxLength": 220
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID del usuario que creó el titular",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Marca temporal de creación validada por servidor"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Marca temporal de actualización validada por servidor"
+        }
+      },
+      "required": ["title", "subtitle", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/remoteRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/RemoteRoom" },
+      "description": "Documento compacto con el estado y comandos en vivo de cada sala remota identificada por un código numérico de 6 dígitos."
+    },
+    "/remoteRooms/{roomId}/headlines/{headlineId}": {
+      "schema": { "$ref": "#/entities/RoomHeadline" },
+      "description": "Cola compartida de titulares rápidos para que el asistente los dispare al aire con un toque."
+    }
+  }
+}

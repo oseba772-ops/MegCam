@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceHolder
 import android.view.WindowManager
-import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -67,6 +66,7 @@ import com.megcam.app.service.BroadcastForegroundService
 import com.megcam.app.stream.ConnectionStatus
 import com.megcam.app.stream.MegCamStreamController
 import com.megcam.app.ui.theme.*
+import com.pedro.encoder.utils.gl.AspectRatioMode
 import com.pedro.library.view.OpenGlView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -615,7 +615,10 @@ private fun WizardScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Grabar mientras transmite", color = MegWhite)
+                            Column(Modifier.weight(1f)) {
+                                Text("Grabar mientras transmite", color = MegWhite)
+                                Text("Apagado por defecto para no llenar la memoria", color = MegMuted, fontSize = 12.sp)
+                            }
                             Switch(
                                 checked = config.recordWhileStreaming,
                                 onCheckedChange = { onConfigChange(config.copy(recordWhileStreaming = it)) }
@@ -794,7 +797,7 @@ private fun WizardScreen(
                                 }
                             }
                             if (pause.isVideo) {
-                                Text("Nota: los videos MP4/WebM en pausas de Android nativo se guardan en la configuración; la superposición en OpenGL renderiza PNG/JPG/WebP directamente.", color = MegYellow, fontSize = 10.sp)
+                                Text("Este video se reproducirá en loop directamente en la transmisión en vivo y en la grabación MP4.", color = MegGreen, fontSize = 10.sp)
                             }
                         }
                     }
@@ -907,6 +910,7 @@ private fun BroadcastScreen(
     var zoom by remember { mutableFloatStateOf(1f) }
     var cameraRotationDeg by remember { mutableIntStateOf(0) }
     var isLiveOrRec by remember { mutableStateOf(false) }
+    var isLocalRec by remember { mutableStateOf(false) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(ConnectionStatus.IDLE) }
     var statusDetail by remember { mutableStateOf<String?>(null) }
@@ -1168,19 +1172,21 @@ private fun BroadcastScreen(
         val previewW = if (isFullscreen) maxWidth else maxWidth * 0.42f
         val previewH = if (isFullscreen) maxHeight else (previewW * 9f / 16f).coerceAtMost(maxHeight * 0.46f)
 
-        // Superficie de cámara OpenGlView siempre montada en horizontal fija (evita crash/pantalla negra al rotar o expandir)
+        // Superficie de cámara OpenGlView siempre montada en proporción 16:9 exacta (sin estiramiento ancho en pantallas 20:9)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .width(previewW)
                 .height(previewH)
                 .background(Color.Black)
-                .border(if (isFullscreen) 0.dp else 1.dp, if (isFullscreen) Color.Transparent else MegBorder)
+                .border(if (isFullscreen) 0.dp else 1.dp, if (isFullscreen) Color.Transparent else MegBorder),
+            contentAlignment = Alignment.Center
         ) {
             if (hasPermissions && isLandscapeReady) {
                 AndroidView(
                     factory = { ctx ->
                         OpenGlView(ctx).also { view ->
+                            view.setAspectRatioMode(AspectRatioMode.Adjust)
                             streamController.attachPreview(view)
                             view.holder.addCallback(object : SurfaceHolder.Callback {
                                 override fun surfaceCreated(holder: SurfaceHolder) {
@@ -1198,7 +1204,7 @@ private fun BroadcastScreen(
                             })
                         }
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
                 )
             } else if (hasPermissions) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1220,46 +1226,8 @@ private fun BroadcastScreen(
                 }
             }
 
-            // Si hay una tanda publicitaria en VIDEO activa, se reproduce a pantalla completa en LOOP hasta que el usuario detenga
-            if (activePause != null && activePause.isVideo && !activePause.imageUri.isNullOrBlank()) {
-                val mediaUriStr = activePause.imageUri
-                val localFileExists = !mediaUriStr.startsWith("/") || File(mediaUriStr).exists()
-                if (localFileExists) {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                setZOrderMediaOverlay(true)
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = true
-                                    mp.setVolume(0f, 0f)
-                                    start()
-                                }
-                                setOnErrorListener { _, _, _ ->
-                                    true
-                                }
-                                tag = mediaUriStr
-                                val targetUri = if (mediaUriStr.startsWith("/")) {
-                                    Uri.fromFile(File(mediaUriStr))
-                                } else Uri.parse(mediaUriStr)
-                                runCatching { setVideoURI(targetUri) }
-                            }
-                        },
-                        update = { vv ->
-                            val targetUri = if (mediaUriStr.startsWith("/")) {
-                                Uri.fromFile(File(mediaUriStr))
-                            } else Uri.parse(mediaUriStr)
-                            if (vv.tag != mediaUriStr) {
-                                vv.tag = mediaUriStr
-                                runCatching {
-                                    vv.setVideoURI(targetUri)
-                                    vv.start()
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
+            // Los videos de pausa ahora se renderizan dentro del propio OpenGlView (SurfaceFilterRender),
+            // saliendo en vivo en YouTube/RTMP y en la grabación MP4.
 
             // Botón expandir / contraer pantalla completa en esquina superior derecha (lejos de botones del sistema)
             IconButton(
@@ -1646,8 +1614,8 @@ private fun BroadcastScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Comienzo / Detener
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Comienzo / Detener + control manual REC / Solo vivo
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(
                         onClick = {
                             if (!isLiveOrRec) {
@@ -1656,13 +1624,17 @@ private fun BroadcastScreen(
                                 }
                                 val endpoint = if (config.destination == StreamDestination.SOLO_GRABAR || config.rtmpUrl.isBlank()) null
                                 else "${config.rtmpUrl.trimEnd('/')}/$rtmpKey"
-                                val outFile = if (config.destination == StreamDestination.SOLO_GRABAR || config.recordWhileStreaming) {
+                                val shouldRecord = config.destination == StreamDestination.SOLO_GRABAR || config.recordWhileStreaming
+                                val outFile = if (shouldRecord) {
                                     File(context.filesDir, "videos/megcam_${System.currentTimeMillis()}.mp4")
                                 } else null
-                                isLiveOrRec = streamController.startLiveOrRecord(endpoint, outFile != null, outFile)
+                                val started = streamController.startLiveOrRecord(endpoint, shouldRecord, outFile)
+                                isLiveOrRec = started
+                                isLocalRec = started && shouldRecord
                             } else {
                                 val (file, dur) = streamController.stopAll()
                                 isLiveOrRec = false
+                                isLocalRec = false
                                 if (file != null && file.exists()) {
                                     onMediaSaved(
                                         RecordedMedia(
@@ -1684,8 +1656,59 @@ private fun BroadcastScreen(
                         if (isLiveOrRec) Icon(Icons.Default.Stop, contentDescription = "Detener", tint = MegWhite, modifier = Modifier.size(20.dp))
                     }
                     Column {
-                        Text(if (isLiveOrRec) "EN VIVO / GRABANDO" else "Comienzo", color = if (isLiveOrRec) MegGreen else MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        val liveLabel = when {
+                            !isLiveOrRec -> "Comienzo"
+                            config.destination == StreamDestination.SOLO_GRABAR -> "GRABANDO"
+                            isLocalRec -> "EN VIVO · REC"
+                            else -> "EN VIVO"
+                        }
+                        Text(liveLabel, color = if (isLiveOrRec) MegGreen else MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Text(status.label + (statusDetail?.let { " · $it" } ?: ""), color = MegMuted, fontSize = 10.sp)
+                    }
+                    if (config.destination != StreamDestination.SOLO_GRABAR) {
+                        val recOn = if (isLiveOrRec) isLocalRec else config.recordWhileStreaming
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (recOn) MegRed else MegElevated)
+                                .border(1.dp, if (recOn) MegRed else MegBorder, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (!isLiveOrRec) {
+                                        val next = !config.recordWhileStreaming
+                                        onConfigChange(config.copy(recordWhileStreaming = next))
+                                        noticeText = if (next) "Grabación local ACTIVADA para este vivo" else "Solo transmisión (no guarda video)"
+                                    } else if (!isLocalRec) {
+                                        val outFile = File(context.filesDir, "videos/megcam_${System.currentTimeMillis()}.mp4")
+                                        if (streamController.startLocalRecording(outFile)) {
+                                            isLocalRec = true
+                                            noticeText = "Grabación local iniciada"
+                                        } else {
+                                            noticeText = "No se pudo iniciar grabación local"
+                                        }
+                                    } else {
+                                        val (file, dur) = streamController.stopLocalRecording()
+                                        isLocalRec = false
+                                        if (file != null && file.exists()) {
+                                            onMediaSaved(
+                                                RecordedMedia(
+                                                    id = UUID.randomUUID().toString(),
+                                                    title = "${config.home.name} vs ${config.away.name}",
+                                                    sportName = config.sport.displayName,
+                                                    path = file.absolutePath,
+                                                    isHighlight = false,
+                                                    durationMs = dur,
+                                                    sizeBytes = file.length(),
+                                                    createdAt = System.currentTimeMillis()
+                                                )
+                                            )
+                                        }
+                                        noticeText = "Grabación local detenida y guardada"
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(if (recOn) "● REC" else "Solo vivo", color = MegWhite, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
@@ -2017,9 +2040,12 @@ private fun NewsBroadcastScreen(
     var zoom by remember { mutableFloatStateOf(1f) }
     var cameraRotationDeg by remember { mutableIntStateOf(0) }
     var isLiveOrRec by remember { mutableStateOf(false) }
+    var isLocalRec by remember { mutableStateOf(false) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
     var showOptionsDialog by remember { mutableStateOf(false) }
+    var showRemoteDialog by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf(ConnectionStatus.IDLE) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var statusDetail by remember { mutableStateOf<String?>(null) }
     var sponsorIndex by remember { mutableIntStateOf(0) }
     var tickerOffsetPx by remember { mutableFloatStateOf(0f) }
@@ -2123,6 +2149,34 @@ private fun NewsBroadcastScreen(
         hasPermissions = result[Manifest.permission.CAMERA] == true && result[Manifest.permission.RECORD_AUDIO] == true
     }
 
+    val remoteServer = remember {
+        RemoteScoreboardServer(
+            mode = "news",
+            getNewsConfig = { latestConfig },
+            getNewsState = { latestLive },
+            getMicMuted = { latestMicMuted },
+            onMicToggle = {
+                mainHandler.post {
+                    micMuted = !latestMicMuted
+                    micBeforeAdBreak = null
+                    streamController.setAudioMuted(micMuted)
+                }
+            },
+            onPauseSelect = { id ->
+                mainHandler.post {
+                    adLoopActive = false
+                    applyPauseSelection(id)
+                }
+            },
+            onNewsStateUpdate = { next ->
+                mainHandler.post { liveState = next }
+            },
+            onNewsThemeChange = { theme ->
+                mainHandler.post { onConfigChange(latestConfig.copy(theme = theme)) }
+            }
+        )
+    }
+
     LaunchedEffect(Unit) {
         if (!hasPermissions) {
             val perms = buildList {
@@ -2132,6 +2186,7 @@ private fun NewsBroadcastScreen(
             }
             permLauncher.launch(perms.toTypedArray())
         }
+        runCatching { remoteServer.start() }
     }
 
     LaunchedEffect(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
@@ -2141,6 +2196,7 @@ private fun NewsBroadcastScreen(
 
     BackHandler {
         when {
+            showRemoteDialog -> showRemoteDialog = false
             showOptionsDialog -> showOptionsDialog = false
             showExitConfirmDialog -> showExitConfirmDialog = false
             isFullscreen -> isFullscreen = false
@@ -2150,7 +2206,10 @@ private fun NewsBroadcastScreen(
     }
 
     DisposableEffect(Unit) {
-        onDispose { streamController.dispose() }
+        onDispose {
+            runCatching { remoteServer.stop() }
+            streamController.dispose()
+        }
     }
 
     LaunchedEffect(config.sponsorUris.size) {
@@ -2207,19 +2266,21 @@ private fun NewsBroadcastScreen(
         val previewW = if (isFullscreen) maxWidth else maxWidth * 0.44f
         val previewH = if (isFullscreen) maxHeight else (previewW * 9f / 16f).coerceAtMost(maxHeight * 0.56f)
 
-        // Vista de cámara persistente en horizontal fija
+        // Vista de cámara persistente en proporción 16:9 exacta (sin estiramiento ancho en pantallas 20:9)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .width(previewW)
                 .height(previewH)
                 .background(Color.Black)
-                .border(if (isFullscreen) 0.dp else 1.dp, if (isFullscreen) Color.Transparent else MegBorder)
+                .border(if (isFullscreen) 0.dp else 1.dp, if (isFullscreen) Color.Transparent else MegBorder),
+            contentAlignment = Alignment.Center
         ) {
             if (hasPermissions && isLandscapeReady) {
                 AndroidView(
                     factory = { ctx ->
                         OpenGlView(ctx).also { view ->
+                            view.setAspectRatioMode(AspectRatioMode.Adjust)
                             streamController.attachPreview(view)
                             view.holder.addCallback(object : SurfaceHolder.Callback {
                                 override fun surfaceCreated(holder: SurfaceHolder) {
@@ -2235,7 +2296,7 @@ private fun NewsBroadcastScreen(
                             })
                         }
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
                 )
             } else if (hasPermissions) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2255,40 +2316,7 @@ private fun NewsBroadcastScreen(
                 }
             }
 
-            // Video publicitario en loop a pantalla completa con protección contra errores
-            if (activePause != null && activePause.isVideo && !activePause.imageUri.isNullOrBlank()) {
-                val mediaUriStr = activePause.imageUri
-                val localFileExists = !mediaUriStr.startsWith("/") || File(mediaUriStr).exists()
-                if (localFileExists) {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                setZOrderMediaOverlay(true)
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = true
-                                    mp.setVolume(0f, 0f)
-                                    start()
-                                }
-                                setOnErrorListener { _, _, _ -> true }
-                                tag = mediaUriStr
-                                val targetUri = if (mediaUriStr.startsWith("/")) Uri.fromFile(File(mediaUriStr)) else Uri.parse(mediaUriStr)
-                                runCatching { setVideoURI(targetUri) }
-                            }
-                        },
-                        update = { vv ->
-                            val targetUri = if (mediaUriStr.startsWith("/")) Uri.fromFile(File(mediaUriStr)) else Uri.parse(mediaUriStr)
-                            if (vv.tag != mediaUriStr) {
-                                vv.tag = mediaUriStr
-                                runCatching {
-                                    vv.setVideoURI(targetUri)
-                                    vv.start()
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
+            // Los videos publicitarios se transmiten en vivo dentro de OpenGlView (SurfaceFilterRender).
 
             IconButton(
                 onClick = { isFullscreen = !isFullscreen },
@@ -2462,12 +2490,20 @@ private fun NewsBroadcastScreen(
                     ) {
                         Text("< VOLVER", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                    Text("EVENTOS / NOTICIAS", color = MegYellow, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                    IconButton(
-                        onClick = { showOptionsDialog = true },
-                        modifier = Modifier.size(34.dp).background(MegElevated, RoundedCornerShape(10.dp)).border(1.dp, MegYellow, RoundedCornerShape(10.dp))
-                    ) {
-                        Icon(Icons.Default.MoreHoriz, contentDescription = "Opciones", tint = MegYellow)
+                    Text("EVENTOS / NOTICIAS", color = MegYellow, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { showRemoteDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(34.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MegElevated, contentColor = MegBlue)
+                        ) { Text("Remoto", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                        IconButton(
+                            onClick = { showOptionsDialog = true },
+                            modifier = Modifier.size(34.dp).background(MegElevated, RoundedCornerShape(10.dp)).border(1.dp, MegYellow, RoundedCornerShape(10.dp))
+                        ) {
+                            Icon(Icons.Default.MoreHoriz, contentDescription = "Opciones", tint = MegYellow)
+                        }
                     }
                 }
 
@@ -2660,7 +2696,7 @@ private fun NewsBroadcastScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(
                         onClick = {
                             if (!isLiveOrRec) {
@@ -2669,13 +2705,17 @@ private fun NewsBroadcastScreen(
                                 }
                                 val endpoint = if (config.destination == StreamDestination.SOLO_GRABAR || config.rtmpUrl.isBlank()) null
                                 else "${config.rtmpUrl.trimEnd('/')}/$rtmpKey"
-                                val outFile = if (config.destination == StreamDestination.SOLO_GRABAR || config.recordWhileStreaming) {
+                                val shouldRecord = config.destination == StreamDestination.SOLO_GRABAR || config.recordWhileStreaming
+                                val outFile = if (shouldRecord) {
                                     File(context.filesDir, "videos/megcam_evento_${System.currentTimeMillis()}.mp4")
                                 } else null
-                                isLiveOrRec = streamController.startLiveOrRecord(endpoint, outFile != null, outFile)
+                                val started = streamController.startLiveOrRecord(endpoint, shouldRecord, outFile)
+                                isLiveOrRec = started
+                                isLocalRec = started && shouldRecord
                             } else {
                                 val (file, dur) = streamController.stopAll()
                                 isLiveOrRec = false
+                                isLocalRec = false
                                 if (file != null && file.exists()) {
                                     onMediaSaved(
                                         RecordedMedia(
@@ -2697,8 +2737,59 @@ private fun NewsBroadcastScreen(
                         if (isLiveOrRec) Icon(Icons.Default.Stop, contentDescription = "Detener", tint = MegWhite, modifier = Modifier.size(18.dp))
                     }
                     Column {
-                        Text(if (isLiveOrRec) "EN VIVO / GRABANDO" else "Comienzo", color = if (isLiveOrRec) MegGreen else MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        val liveLabel = when {
+                            !isLiveOrRec -> "Comienzo"
+                            config.destination == StreamDestination.SOLO_GRABAR -> "GRABANDO"
+                            isLocalRec -> "EN VIVO · REC"
+                            else -> "EN VIVO"
+                        }
+                        Text(liveLabel, color = if (isLiveOrRec) MegGreen else MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Text(status.label + (statusDetail?.let { " · $it" } ?: ""), color = MegMuted, fontSize = 10.sp)
+                    }
+                    if (config.destination != StreamDestination.SOLO_GRABAR) {
+                        val recOn = if (isLiveOrRec) isLocalRec else config.recordWhileStreaming
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (recOn) MegRed else MegElevated)
+                                .border(1.dp, if (recOn) MegRed else MegBorder, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (!isLiveOrRec) {
+                                        val next = !config.recordWhileStreaming
+                                        onConfigChange(config.copy(recordWhileStreaming = next))
+                                        noticeText = if (next) "Grabación local ACTIVADA para este vivo" else "Solo transmisión (no guarda video)"
+                                    } else if (!isLocalRec) {
+                                        val outFile = File(context.filesDir, "videos/megcam_evento_${System.currentTimeMillis()}.mp4")
+                                        if (streamController.startLocalRecording(outFile)) {
+                                            isLocalRec = true
+                                            noticeText = "Grabación local iniciada"
+                                        } else {
+                                            noticeText = "No se pudo iniciar grabación local"
+                                        }
+                                    } else {
+                                        val (file, dur) = streamController.stopLocalRecording()
+                                        isLocalRec = false
+                                        if (file != null && file.exists()) {
+                                            onMediaSaved(
+                                                RecordedMedia(
+                                                    id = UUID.randomUUID().toString(),
+                                                    title = liveState.headline.ifBlank { config.channelName },
+                                                    sportName = "Eventos / Noticias",
+                                                    path = file.absolutePath,
+                                                    isHighlight = false,
+                                                    durationMs = dur,
+                                                    sizeBytes = file.length(),
+                                                    createdAt = System.currentTimeMillis()
+                                                )
+                                            )
+                                        }
+                                        noticeText = "Grabación local detenida y guardada"
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(if (recOn) "● REC" else "Solo vivo", color = MegWhite, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
@@ -2915,6 +3006,50 @@ private fun NewsBroadcastScreen(
         )
     }
 
+    if (showRemoteDialog) {
+        val localIp = remember { RemoteScoreboardServer.getLocalIpAddress(context) }
+        AlertDialog(
+            onDismissRequest = { showRemoteDialog = false },
+            containerColor = MegSurface,
+            title = { Text("Asistente remoto (Eventos / Noticias)", color = MegYellow, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "En la misma red Wi-Fi o hotspot del celular, tu asistente puede abrir:",
+                        color = MegWhite,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        "http://$localIp:8080",
+                        color = MegBlue,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        "Código de acceso: ${remoteServer.accessCode}",
+                        color = MegYellow,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        "Puede manejar titular, bajada, cola, placa de orador, marquesina, ÚLTIMO MOMENTO, tema visual, micrófono y pausas 1 a 4.",
+                        color = MegMuted,
+                        fontSize = 11.sp
+                    )
+                    HorizontalDivider(color = MegBorder)
+                    Text(
+                        "Para control por internet (4G/5G desde otra ciudad) con Firebase, usá MegCam Web Studio → botón Remoto 4G.",
+                        color = MegMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showRemoteDialog = false }) { Text("Listo", color = MegYellow) }
+            }
+        )
+    }
+
     if (showExitConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showExitConfirmDialog = false },
@@ -3037,6 +3172,20 @@ private fun SettingsScreen(
             Switch(
                 checked = config.muteMicOnAdBreak,
                 onCheckedChange = { onConfigChange(config.copy(muteMicOnAdBreak = it)) }
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Grabar copia local en el vivo", color = MegWhite)
+                Text("Apagado por defecto para no llenar el almacenamiento", color = MegMuted, fontSize = 12.sp)
+            }
+            Switch(
+                checked = config.recordWhileStreaming,
+                onCheckedChange = { onConfigChange(config.copy(recordWhileStreaming = it)) }
             )
         }
         Text("Deporte activo: ${config.sport.displayName}", color = MegMuted, fontSize = 13.sp)

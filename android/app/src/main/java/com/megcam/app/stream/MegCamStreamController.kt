@@ -2,26 +2,32 @@ package com.megcam.app.stream
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.SurfaceTexture
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.Surface
 import com.megcam.app.data.MatchConfig
 import com.megcam.app.data.NewsConfig
 import com.megcam.app.data.NewsLiveState
 import com.megcam.app.data.ScoreState
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
+import com.pedro.encoder.input.gl.render.filters.`object`.SurfaceFilterRender
 import com.pedro.encoder.input.video.CameraHelper
 import com.pedro.encoder.utils.gl.TranslateTo
 import com.pedro.library.rtmp.RtmpCamera2
 import com.pedro.library.view.OpenGlView
 import java.io.File
 import java.nio.ByteBuffer
+import kotlin.math.abs
 
 enum class ConnectionStatus(val label: String) {
     IDLE("Listo"),
@@ -40,6 +46,10 @@ class MegCamStreamController(
 
     private var rtmpCamera2: RtmpCamera2? = null
     private var overlayFilter: ImageObjectFilterRender? = null
+    private var videoPauseFilter: SurfaceFilterRender? = null
+    private var pauseMediaPlayer: MediaPlayer? = null
+    private var pauseSurface: Surface? = null
+    private var activeVideoPauseUri: String? = null
     private val overlayRenderer = ScoreboardOverlayRenderer(context)
     private val newsOverlayRenderer = NewsOverlayRenderer(context)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -62,7 +72,7 @@ class MegCamStreamController(
     private var activeHeight: Int = 720
     private var currentZoomRange: Pair<Float, Float> = 1f to 4f
 
-    fun getActiveResolutionLabel(): String = if (activeWidth >= 1920) "1080p TV" else "720p HD"
+    fun getActiveResolutionLabel(): String = if (maxOf(activeWidth, activeHeight) >= 1920) "1080p HQ" else "720p HD"
 
     fun attachPreview(openGlView: OpenGlView) {
         if (rtmpCamera2 != null || isDisposed) return
@@ -80,6 +90,7 @@ class MegCamStreamController(
             if (currentFacing == CameraHelper.Facing.FRONT) cam.resolutionsFront else cam.resolutionsBack
         }.getOrNull().orEmpty()
 
+        // Priorizar siempre 16:9 exacto para evitar que la imagen se vea ancha o estirada en TV/YouTube
         val has1080p = list.any {
             (it.width == 1920 && it.height == 1080) || (it.width == 1080 && it.height == 1920)
         }
@@ -90,12 +101,16 @@ class MegCamStreamController(
         }
         if (has720p) return 1280 to 720
 
-        val firstLandscape = list.firstOrNull { it.width >= 640 && it.height >= 360 }
-        return if (firstLandscape != null) {
-            maxOf(firstLandscape.width, firstLandscape.height) to minOf(firstLandscape.width, firstLandscape.height)
-        } else {
-            1280 to 720
-        }
+        val best16x9 = list
+            .map { maxOf(it.width, it.height) to minOf(it.width, it.height) }
+            .filter { (w, h) -> w >= 640 && h >= 360 && abs((w.toFloat() / h.toFloat()) - (16f / 9f)) < 0.08f }
+            .maxByOrNull { (w, h) -> w * h }
+        if (best16x9 != null) return best16x9
+
+        val firstLandscape = list
+            .map { maxOf(it.width, it.height) to minOf(it.width, it.height) }
+            .firstOrNull { (w, h) -> w >= 640 && h >= 360 }
+        return firstLandscape ?: (1280 to 720)
     }
 
     fun onSurfaceReady() {
@@ -157,9 +172,20 @@ class MegCamStreamController(
         }
     }
 
+    private fun releaseVideoPausePlayer() {
+        runCatching { pauseMediaPlayer?.stop() }
+        runCatching { pauseMediaPlayer?.reset() }
+        runCatching { pauseMediaPlayer?.release() }
+        pauseMediaPlayer = null
+        runCatching { pauseSurface?.release() }
+        pauseSurface = null
+        videoPauseFilter = null
+    }
+
     fun onSurfaceDestroyed() {
         surfaceReady = false
         overlayFilter = null
+        releaseVideoPausePlayer()
         mainHandler.removeCallbacksAndMessages(null)
         val cam = rtmpCamera2 ?: return
         runCatching {
@@ -175,6 +201,8 @@ class MegCamStreamController(
         currentRtmpEndpoint = null
         surfaceReady = false
         overlayFilter = null
+        activeVideoPauseUri = null
+        releaseVideoPausePlayer()
         mainHandler.removeCallbacksAndMessages(null)
         val cam = rtmpCamera2
         rtmpCamera2 = null
@@ -278,6 +306,71 @@ class MegCamStreamController(
         val tickerOffsetPx: Float
     )
 
+    private fun startMediaPlayerOnSurface(surfaceTexture: SurfaceTexture, videoUriString: String) {
+        mainHandler.post {
+            if (isDisposed || !surfaceReady || activeVideoPauseUri != videoUriString) return@post
+            runCatching { pauseMediaPlayer?.release() }
+            runCatching { pauseSurface?.release() }
+            val surface = Surface(surfaceTexture)
+            pauseSurface = surface
+            runCatching {
+                val mp = MediaPlayer().apply {
+                    setSurface(surface)
+                    isLooping = true
+                    setVolume(0f, 0f)
+                    setOnPreparedListener { player ->
+                        if (!isDisposed && activeVideoPauseUri == videoUriString) {
+                            player.isLooping = true
+                            player.start()
+                        }
+                    }
+                    setOnErrorListener { _, _, _ -> true }
+                    if (videoUriString.startsWith("/")) {
+                        setDataSource(videoUriString)
+                    } else {
+                        setDataSource(context, Uri.parse(videoUriString))
+                    }
+                    prepareAsync()
+                }
+                pauseMediaPlayer = mp
+            }
+        }
+    }
+
+    /**
+     * Renderiza un video MP4/WebM de pausa/tanda directamente dentro del pipeline OpenGL
+     * de RootEncoder para que salga EN VIVO hacia YouTube/RTMP y en la grabación MP4.
+     */
+    private fun showVideoPauseInStream(cam: RtmpCamera2, videoUriString: String) {
+        if (videoUriString.startsWith("/") && !File(videoUriString).exists()) {
+            clearVideoPauseInStream()
+            return
+        }
+        if (activeVideoPauseUri == videoUriString && videoPauseFilter != null) return
+
+        releaseVideoPausePlayer()
+        overlayFilter = null
+        activeVideoPauseUri = videoUriString
+
+        runCatching {
+            val filter = SurfaceFilterRender { surfaceTexture ->
+                startMediaPlayerOnSurface(surfaceTexture, videoUriString)
+            }.also { sf ->
+                sf.setScale(100f, 100f)
+                sf.setPosition(TranslateTo.CENTER)
+            }
+            videoPauseFilter = filter
+            cam.glInterface.setFilter(filter)
+        }
+    }
+
+    private fun clearVideoPauseInStream() {
+        if (activeVideoPauseUri == null && videoPauseFilter == null) return
+        activeVideoPauseUri = null
+        releaseVideoPausePlayer()
+        overlayFilter = null
+    }
+
     private fun pushOverlayBitmap(cam: RtmpCamera2, bmp: android.graphics.Bitmap) {
         val current = overlayFilter
         if (current == null) {
@@ -307,6 +400,15 @@ class MegCamStreamController(
         // Solo subir el filtro OpenGL cuando la vista previa o el stream ya están activos (evita crash EGL)
         if (!runCatching { cam.isOnPreview || cam.isStreaming }.getOrDefault(false)) return
 
+        val activePause = if (replayBannerSeconds == null) {
+            config.pauseScreens.firstOrNull { it.id == state.activePauseScreenId }
+        } else null
+        if (activePause != null && activePause.isVideo && !activePause.imageUri.isNullOrBlank()) {
+            showVideoPauseInStream(cam, activePause.imageUri)
+            return
+        }
+        clearVideoPauseInStream()
+
         runCatching {
             val bmp = overlayRenderer.renderOverlayBitmap(config, state, sponsorIndex, replayBannerSeconds)
             pushOverlayBitmap(cam, bmp)
@@ -326,6 +428,13 @@ class MegCamStreamController(
         if (!surfaceReady || isDisposed) return
         if (!runCatching { cam.isOnPreview || cam.isStreaming }.getOrDefault(false)) return
 
+        val activePause = config.pauseScreens.firstOrNull { it.id == state.activePauseScreenId }
+        if (activePause != null && activePause.isVideo && !activePause.imageUri.isNullOrBlank()) {
+            showVideoPauseInStream(cam, activePause.imageUri)
+            return
+        }
+        clearVideoPauseInStream()
+
         runCatching {
             val bmp = newsOverlayRenderer.renderOverlayBitmap(config, state, sponsorIndex, tickerOffsetPx)
             pushOverlayBitmap(cam, bmp)
@@ -335,7 +444,17 @@ class MegCamStreamController(
     private fun reapplyOverlay() {
         val sportsArgs = lastOverlayArgs
         val newsArgs = lastNewsOverlayArgs
+        val pendingVideoUri = activeVideoPauseUri
+        releaseVideoPausePlayer()
         overlayFilter = null
+        activeVideoPauseUri = null
+        val cam = rtmpCamera2
+        if (pendingVideoUri != null && cam != null && surfaceReady && !isDisposed &&
+            runCatching { cam.isOnPreview || cam.isStreaming }.getOrDefault(false)
+        ) {
+            showVideoPauseInStream(cam, pendingVideoUri)
+            return
+        }
         if (sportsArgs != null) {
             updateOverlay(sportsArgs.first, sportsArgs.second, sportsArgs.third, lastReplaySec)
         } else if (newsArgs != null) {
@@ -353,14 +472,15 @@ class MegCamStreamController(
         // Forzar siempre 0° o 180° en prepareVideo para que el stream RTMP hacia YouTube sea 100% horizontal 16:9
         val encoderRotation = getBaseLandscapeRotation()
 
-        // Video Full HD 1080p @ 30fps / 6 Mbps (ideal para YouTube -> TV), keyframe cada 2s
+        // Máxima calidad TV / YouTube Live: 1080p @ 30fps hasta 8.5 Mbps (keyframe cada 2s)
         val profiles = buildList {
             if (maxOf(activeWidth, activeHeight) >= 1920) {
-                add(Triple(1920, 1080, 6000 * 1024))
-                add(Triple(1920, 1080, 4500 * 1024))
+                add(Triple(1920, 1080, 8500 * 1024))
+                add(Triple(1920, 1080, 7000 * 1024))
+                add(Triple(1920, 1080, 5500 * 1024))
             }
+            add(Triple(1280, 720, 4500 * 1024))
             add(Triple(1280, 720, 3500 * 1024))
-            add(Triple(1280, 720, 2500 * 1024))
         }
 
         for ((w, h, bitrate) in profiles) {
@@ -455,6 +575,45 @@ class MegCamStreamController(
             }.start()
         }
         onStatusChange(ConnectionStatus.IDLE, null)
+        return file to duration
+    }
+
+    fun isRecordingActive(): Boolean = runCatching { rtmpCamera2?.isRecording == true }.getOrDefault(false)
+
+    fun startLocalRecording(outputFile: File): Boolean {
+        val cam = rtmpCamera2 ?: return false
+        if (runCatching { cam.isRecording }.getOrDefault(false)) return true
+        return runCatching {
+            if (!cam.isStreaming) {
+                if (!prepareBestBroadcastProfile(cam)) return@runCatching false
+            }
+            outputFile.parentFile?.mkdirs()
+            activeRecordingFile = outputFile
+            recordingStartMs = System.currentTimeMillis()
+            cam.startRecord(outputFile.absolutePath)
+            true
+        }.getOrElse {
+            activeRecordingFile = null
+            recordingStartMs = 0L
+            false
+        }
+    }
+
+    fun stopLocalRecording(): Pair<File?, Long> {
+        val cam = rtmpCamera2
+        if (cam != null) {
+            runCatching { if (cam.isRecording) cam.stopRecord() }
+        }
+        val file = activeRecordingFile
+        val duration = if (recordingStartMs > 0L) System.currentTimeMillis() - recordingStartMs else 0L
+        activeRecordingFile = null
+        recordingStartMs = 0L
+        if (file != null && file.exists() && file.length() > 0L) {
+            Thread {
+                runCatching { Thread.sleep(250L) }
+                exportToDeviceGallery(file)
+            }.start()
+        }
         return file to duration
     }
 

@@ -4,6 +4,7 @@ import {
   Battery,
   Camera,
   ChevronLeft,
+  Cloud,
   FlipHorizontal,
   ImagePlus,
   Maximize2,
@@ -35,6 +36,16 @@ import {
 import { detectMediaKind, readFileAsDataUrl } from '../lib/overlayCanvas';
 import { drawNewsBroadcastFrame } from '../lib/newsOverlayCanvas';
 import { saveRecordedMedia } from '../lib/secureStorage';
+import { CloudRemoteModal } from './CloudRemoteModal';
+import { useFirebaseAuth } from './FirebaseAuthContext';
+import {
+  closeCloudRoom,
+  createCloudRoom,
+  formatFriendlyRemoteError,
+  subscribeCloudRoom,
+  subscribeRoomHeadlines,
+  syncHostNewsState,
+} from '../lib/cloudRemote';
 
 interface NewsBroadcastScreenProps {
   config: NewsConfig;
@@ -76,8 +87,14 @@ export function NewsBroadcastScreen({
   const [batteryLevel, setBatteryLevel] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [toast, setToast] = useState<string | null>(null);
+  const { user, authReady } = useFirebaseAuth();
   const [newHeadlineDraft, setNewHeadlineDraft] = useState('');
   const [newSubDraft, setNewSubDraft] = useState('');
+  const [showCloudModal, setShowCloudModal] = useState(false);
+  const [cloudRoomCode, setCloudRoomCode] = useState<string | null>(null);
+  const [cloudActive, setCloudActive] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
@@ -88,6 +105,9 @@ export function NewsBroadcastScreen({
   const recordStartRef = useRef<number>(0);
   const mimeRef = useRef<string>('video/webm');
   const prevMicBeforeAdRef = useRef<boolean | null>(null);
+  const lastRemoteSeqRef = useRef<number>(-1);
+  const isRemoteUpdateRef = useRef(false);
+  const hostSyncTimerRef = useRef<number | null>(null);
 
   const configRef = useRef(config);
   const activePauseRef = useRef<number | null>(activePauseId);
@@ -308,6 +328,128 @@ export function NewsBroadcastScreen({
     },
     [config.muteMicOnAdBreak, config.pauseScreens, micMuted, showNotice]
   );
+
+  // Sincronización en la nube (Firebase 4G/5G) con asistente remoto
+  const handleStartCloudRoom = useCallback(async () => {
+    setCloudError(null);
+    setCloudBusy(true);
+    try {
+      const code = await createCloudRoom({
+        mode: 'news',
+        newsConfig: configRef.current,
+        micMuted,
+        activePauseId: activePauseRef.current,
+        preferredCode: cloudRoomCode ?? undefined,
+      });
+      lastRemoteSeqRef.current = 0;
+      setCloudRoomCode(code);
+      setCloudActive(true);
+      showNotice(`Sala remota 4G/5G activa: ${code}`);
+    } catch (err) {
+      setCloudError(formatFriendlyRemoteError(err));
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudRoomCode, micMuted, showNotice]);
+
+  const handleStopCloudRoom = useCallback(async () => {
+    if (!cloudRoomCode) return;
+    setCloudBusy(true);
+    try {
+      await closeCloudRoom(cloudRoomCode);
+      setCloudActive(false);
+      showNotice('Sala remota cerrada.');
+    } catch (err) {
+      setCloudError(formatFriendlyRemoteError(err));
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudRoomCode, showNotice]);
+
+  useEffect(() => {
+    if (!authReady || !user || !cloudActive || !cloudRoomCode) return;
+    const unsubRoom = subscribeCloudRoom(
+      cloudRoomCode,
+      (room) => {
+        if (lastRemoteSeqRef.current === -1) {
+          lastRemoteSeqRef.current = room.lastCommandSeq;
+          return;
+        }
+        if (room.lastCommandSeq <= lastRemoteSeqRef.current) return;
+        lastRemoteSeqRef.current = room.lastCommandSeq;
+        isRemoteUpdateRef.current = true;
+
+        if (room.lastCommandType === 'news_update') {
+          const cur = configRef.current;
+          onConfigChange({
+            ...cur,
+            theme: room.newsTheme,
+            channelName: room.channelName,
+            location: room.location,
+            headline: room.headline,
+            subheadline: room.subheadline,
+            lowerThirdVisible: room.lowerThirdVisible,
+            speakerName: room.speakerName,
+            speakerRole: room.speakerRole,
+            speakerVisible: room.speakerVisible,
+            tickerText: room.tickerText,
+            tickerEnabled: room.tickerEnabled,
+            breakingActive: room.breakingActive,
+          });
+          showNotice('Asistente remoto actualizó los títulos.');
+        } else if (room.lastCommandType === 'pause') {
+          setAdLoopActive(false);
+          selectPause(room.activePauseId === 0 ? null : room.activePauseId);
+        } else if (room.lastCommandType === 'mic_toggle') {
+          prevMicBeforeAdRef.current = null;
+          setMicAutoMutedByAd(false);
+          setMicMuted(room.micMuted);
+          showNotice(room.micMuted ? 'Asistente silenció el micrófono.' : 'Asistente activó el micrófono.');
+        }
+
+        window.setTimeout(() => {
+          isRemoteUpdateRef.current = false;
+        }, 400);
+      },
+      (err) => setCloudError(formatFriendlyRemoteError(err))
+    );
+
+    const unsubQueue = subscribeRoomHeadlines(
+      cloudRoomCode,
+      (items) => {
+        const cur = configRef.current;
+        const mapped = items.map((i) => ({ id: i.id, headline: i.title, subheadline: i.subtitle }));
+        if (mapped.length > 0 && JSON.stringify(mapped) !== JSON.stringify(cur.savedHeadlines)) {
+          isRemoteUpdateRef.current = true;
+          onConfigChange({ ...cur, savedHeadlines: mapped });
+          window.setTimeout(() => {
+            isRemoteUpdateRef.current = false;
+          }, 400);
+        }
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubRoom();
+      unsubQueue();
+    };
+  }, [authReady, user, cloudActive, cloudRoomCode, onConfigChange, selectPause, showNotice]);
+
+  // Enviar cambios locales del conductor hacia Firestore con debounce (>= 1.2s)
+  useEffect(() => {
+    if (!authReady || !user || !cloudActive || !cloudRoomCode) return;
+    if (isRemoteUpdateRef.current) return;
+    if (hostSyncTimerRef.current) window.clearTimeout(hostSyncTimerRef.current);
+    hostSyncTimerRef.current = window.setTimeout(() => {
+      if (!isRemoteUpdateRef.current) {
+        void syncHostNewsState(cloudRoomCode, configRef.current, micMuted, activePauseId).catch(() => {});
+      }
+    }, 1200);
+    return () => {
+      if (hostSyncTimerRef.current) window.clearTimeout(hostSyncTimerRef.current);
+    };
+  }, [authReady, user, cloudActive, cloudRoomCode, config, micMuted, activePauseId]);
 
   function toggleRecording() {
     if (!isRecording) {
@@ -553,6 +695,19 @@ export function NewsBroadcastScreen({
                   className="flex-1 min-w-0 rounded-md border border-[#2A2E37] bg-black px-2 py-1 text-xs text-white"
                 />
               </div>
+
+              <button
+                onClick={() => setShowCloudModal(true)}
+                className={`inline-flex h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold shrink-0 ${
+                  cloudActive && cloudRoomCode
+                    ? 'border-[#6AAC6F] bg-[#6AAC6F]/15 text-[#6AAC6F]'
+                    : 'border-[#58A6D8]/70 bg-[#14161A] text-[#58A6D8]'
+                }`}
+                title="Asistente remoto por internet (4G/5G)"
+              >
+                <Cloud className="h-4 w-4" />
+                {cloudActive && cloudRoomCode ? cloudRoomCode : 'Remoto 4G'}
+              </button>
 
               <button
                 onClick={() => setShowDrawer(true)}
@@ -993,6 +1148,19 @@ export function NewsBroadcastScreen({
             </div>
           </div>
         </div>
+      )}
+
+      {showCloudModal && (
+        <CloudRemoteModal
+          title="Asistente de Eventos / Noticias (4G/5G)"
+          roomCode={cloudRoomCode}
+          active={cloudActive}
+          busy={cloudBusy}
+          error={cloudError}
+          onStartRoom={handleStartCloudRoom}
+          onStopRoom={handleStopCloudRoom}
+          onClose={() => setShowCloudModal(false)}
+        />
       )}
     </div>
   );

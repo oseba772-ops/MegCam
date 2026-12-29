@@ -52,6 +52,15 @@ import {
   ReplayOverlayState,
 } from '../lib/overlayCanvas';
 import { saveRecordedMedia } from '../lib/secureStorage';
+import { CloudRemoteModal } from './CloudRemoteModal';
+import { useFirebaseAuth } from './FirebaseAuthContext';
+import {
+  closeCloudRoom,
+  createCloudRoom,
+  formatFriendlyRemoteError,
+  subscribeCloudRoom,
+  syncHostSportsState,
+} from '../lib/cloudRemote';
 
 interface BroadcastScreenProps {
   config: MatchConfig;
@@ -87,9 +96,12 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
   const [teamShortDraft, setTeamShortDraft] = useState('');
   const [timerDraftMin, setTimerDraftMin] = useState('00');
   const [timerDraftSec, setTimerDraftSec] = useState('00');
+  const { user, authReady } = useFirebaseAuth();
   const [showRemoteModal, setShowRemoteModal] = useState(false);
   const [remoteEnabled, setRemoteEnabled] = useState(false);
   const [remoteCode, setRemoteCode] = useState<string | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const [micMuted, setMicMuted] = useState(false);
   const [micAutoMutedByAd, setMicAutoMutedByAd] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -124,7 +136,9 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
   const rollingSlotsRef = useRef<RollingSlot[]>([]);
   const lastCompletedClipRef = useRef<{ blob: Blob; durationSec: number } | null>(null);
   const mimeRef = useRef<string>('video/webm');
-  const lastRemoteCmdIdRef = useRef<string | null>(null);
+  const lastRemoteSeqRef = useRef<number>(-1);
+  const isRemoteUpdateRef = useRef(false);
+  const hostSyncTimerRef = useRef<number | null>(null);
   const prevMicBeforeAdRef = useRef<boolean | null>(null);
   const replayStateRef = useRef<ReplayOverlayState>({ phase: 'idle', progress: 0, seconds: 10, videoEl: null });
   const replayUrlRef = useRef<string | null>(null);
@@ -495,103 +509,128 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
     showNotice(`Patrocinador agregado (${Math.min(6, config.sponsors.length + added.length)}/6).`);
   }
 
-  // Sesión remota Wi-Fi
+  // Sesión remota en la nube (Firebase 4G/5G)
   const ensureRemoteSession = useCallback(async () => {
-    if (remoteCode) {
-      setRemoteEnabled(true);
-      setShowRemoteModal(true);
-      return;
-    }
+    setShowRemoteModal(true);
+    if (!user || (remoteCode && remoteEnabled)) return;
+    setCloudError(null);
+    setCloudBusy(true);
     try {
-      const res = await fetch('/api/remote/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sportId: config.sportId,
-          sportName: sport.name,
-          homeName: config.home.name,
-          homeShort: config.home.shortName,
-          homeColor: config.home.color,
-          awayName: config.away.name,
-          awayShort: config.away.shortName,
-          awayColor: config.away.color,
-          homeScore: score.homeScore,
-          awayScore: score.awayScore,
-          homeSets: score.homeSets,
-          awaySets: score.awaySets,
-          homeGames: score.homeGames,
-          awayGames: score.awayGames,
-          homeDisplay: formatScoreDisplay(config.sportId, score, true),
-          awayDisplay: formatScoreDisplay(config.sportId, score, false),
-          period: score.period,
-          periodLabel: formatPeriodLabel(config.sportId, score),
-          timerSeconds: score.timerSeconds,
-          timerRunning: score.timerRunning,
-          activePauseId: score.activePauseId,
-        }),
+      const code = await createCloudRoom({
+        mode: 'sports',
+        matchConfig: configRef.current,
+        scoreState: scoreRef.current,
+        micMuted,
+        activePauseId: scoreRef.current.activePauseId,
+        preferredCode: remoteCode ?? undefined,
       });
-      if (!res.ok) throw new Error('Error');
-      const data = (await res.json()) as { code: string };
-      setRemoteCode(data.code);
+      lastRemoteSeqRef.current = 0;
+      setRemoteCode(code);
       setRemoteEnabled(true);
-      setShowRemoteModal(true);
-    } catch {
-      showNotice('No se pudo crear la sesión remota.');
+      showNotice(`Sala remota 4G/5G activa: ${code}`);
+    } catch (err) {
+      setCloudError(formatFriendlyRemoteError(err));
+    } finally {
+      setCloudBusy(false);
     }
-  }, [config, remoteCode, score, showNotice, sport.name]);
+  }, [micMuted, remoteCode, remoteEnabled, showNotice, user]);
+
+  const stopRemoteSession = useCallback(async () => {
+    if (!remoteCode) return;
+    setCloudBusy(true);
+    try {
+      await closeCloudRoom(remoteCode);
+      setRemoteEnabled(false);
+      showNotice('Sala remota cerrada.');
+    } catch (err) {
+      setCloudError(formatFriendlyRemoteError(err));
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [remoteCode, showNotice]);
 
   useEffect(() => {
-    if (!remoteCode || !remoteEnabled) return;
-    const es = new EventSource(`/api/remote/session/${encodeURIComponent(remoteCode)}/events`);
-    es.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data) as {
-          lastCommand?: { id: string; type: string; team?: 'home' | 'away'; delta?: number; wicket?: boolean; pauseId?: number | null };
-        };
-        const cmd = data.lastCommand;
-        if (!cmd || cmd.id === lastRemoteCmdIdRef.current) return;
-        lastRemoteCmdIdRef.current = cmd.id;
-        if (cmd.type === 'score') {
-          handleScoreAction(cmd.team !== 'away', cmd.delta ?? 1, Boolean(cmd.wicket));
-        } else if (cmd.type === 'period') {
-          setScore((prev) => ({ ...prev, period: Math.max(1, prev.period + (cmd.delta ?? 1)) }));
-        } else if (cmd.type === 'timer_toggle') {
+    if (!authReady || !user || !remoteCode || !remoteEnabled) return;
+    const unsub = subscribeCloudRoom(
+      remoteCode,
+      (room) => {
+        if (lastRemoteSeqRef.current === -1) {
+          lastRemoteSeqRef.current = room.lastCommandSeq;
+          return;
+        }
+        if (room.lastCommandSeq <= lastRemoteSeqRef.current) return;
+        lastRemoteSeqRef.current = room.lastCommandSeq;
+        isRemoteUpdateRef.current = true;
+
+        if (room.lastCommandType === 'sports_score') {
+          handleScoreAction(room.lastCommandTeam !== 'away', room.lastCommandDelta || 1, room.lastCommandWicket);
+        } else if (room.lastCommandType === 'sports_period') {
+          setScore((prev) => ({ ...prev, period: Math.max(1, prev.period + (room.lastCommandDelta || 1)) }));
+        } else if (room.lastCommandType === 'sports_added_time') {
+          setScore((prev) => ({
+            ...prev,
+            addedTimeMinutes: Math.max(0, Math.min(30, prev.addedTimeMinutes + (room.lastCommandDelta || 1))),
+          }));
+        } else if (room.lastCommandType === 'timer_toggle') {
           setScore((prev) => ({ ...prev, timerRunning: !prev.timerRunning }));
-        } else if (cmd.type === 'timer_reset') {
+        } else if (room.lastCommandType === 'timer_reset') {
           const sp = getSportById(configRef.current.sportId);
           setScore((prev) => ({ ...prev, timerRunning: false, timerSeconds: sp.isCountDown ? sp.defaultDurationSeconds : 0 }));
-        } else if (cmd.type === 'pause') {
-          selectPauseScreen(cmd.pauseId ?? null);
+        } else if (room.lastCommandType === 'pause') {
+          setAdLoopActive(false);
+          selectPauseScreen(room.activePauseId === 0 ? null : room.activePauseId);
+        } else if (room.lastCommandType === 'mic_toggle') {
+          prevMicBeforeAdRef.current = null;
+          setMicAutoMutedByAd(false);
+          setMicMuted(room.micMuted);
+        } else if (room.lastCommandType === 'banner_update') {
+          onConfigChange({
+            ...configRef.current,
+            bannerTextEnabled: room.sportsBannerEnabled,
+            bannerText: room.sportsBannerText,
+          });
         }
-      } catch {
-        // Ignorar
-      }
-    };
-    return () => es.close();
-  }, [remoteCode, remoteEnabled, handleScoreAction, selectPauseScreen]);
 
+        window.setTimeout(() => {
+          isRemoteUpdateRef.current = false;
+        }, 400);
+      },
+      (err) => setCloudError(formatFriendlyRemoteError(err))
+    );
+    return () => unsub();
+  }, [authReady, user, remoteCode, remoteEnabled, handleScoreAction, selectPauseScreen, onConfigChange]);
+
+  // Enviar cambios locales del conductor hacia Firestore con debounce (>= 1.2s)
   useEffect(() => {
-    if (!remoteCode || !remoteEnabled) return;
-    fetch(`/api/remote/session/${encodeURIComponent(remoteCode)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        homeScore: score.homeScore,
-        awayScore: score.awayScore,
-        homeSets: score.homeSets,
-        awaySets: score.awaySets,
-        homeGames: score.homeGames,
-        awayGames: score.awayGames,
-        homeDisplay: formatScoreDisplay(config.sportId, score, true),
-        awayDisplay: formatScoreDisplay(config.sportId, score, false),
-        period: score.period,
-        periodLabel: formatPeriodLabel(config.sportId, score),
-        timerSeconds: score.timerSeconds,
-        timerRunning: score.timerRunning,
-        activePauseId: score.activePauseId,
-      }),
-    }).catch(() => {});
-  }, [remoteCode, remoteEnabled, config.sportId, score]);
+    if (!authReady || !user || !remoteCode || !remoteEnabled) return;
+    if (isRemoteUpdateRef.current) return;
+    if (hostSyncTimerRef.current) window.clearTimeout(hostSyncTimerRef.current);
+    hostSyncTimerRef.current = window.setTimeout(() => {
+      if (!isRemoteUpdateRef.current) {
+        void syncHostSportsState(remoteCode, configRef.current, scoreRef.current, micMuted).catch(() => {});
+      }
+    }, 1200);
+    return () => {
+      if (hostSyncTimerRef.current) window.clearTimeout(hostSyncTimerRef.current);
+    };
+  }, [
+    authReady,
+    user,
+    remoteCode,
+    remoteEnabled,
+    config.sportId,
+    config.home.name,
+    config.away.name,
+    config.bannerTextEnabled,
+    config.bannerText,
+    score.homeScore,
+    score.awayScore,
+    score.period,
+    score.addedTimeMinutes,
+    score.timerRunning,
+    score.activePauseId,
+    micMuted,
+  ]);
 
   // Grabación completa del partido
   function toggleRecording() {
@@ -809,7 +848,6 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
   }
 
   const actions = getScoreActions(config.sportId);
-  const remoteShareUrl = remoteCode ? `${window.location.origin}/?remote=${remoteCode}` : '';
   const activePause = config.pauseScreens.find((p) => p.id === score.activePauseId) ?? null;
 
   return (
@@ -1637,28 +1675,18 @@ export function BroadcastScreen({ config, onConfigChange, onMediaSaved, onExit }
         </div>
       )}
 
-      {/* Modal de marcador remoto */}
-      {showRemoteModal && remoteCode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/82 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[#23262C] bg-[#0C0D0F] p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-white">Marcador remoto Wi-Fi</h2>
-              <button onClick={() => setShowRemoteModal(false)} className="text-[#9CA3AF] hover:text-white">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="rounded-xl border border-[#FFD738]/50 bg-black p-4 text-center">
-              <p className="text-xs text-[#9CA3AF]">Código de acceso</p>
-              <p className="font-mono-tabular mt-1 text-4xl font-bold tracking-[0.25em] text-[#FFD738]">{remoteCode}</p>
-            </div>
-            <div className="rounded-lg border border-[#23262C] bg-[#14161A] px-3 py-2 text-[11px] break-all text-[#58A6D8]">
-              {remoteShareUrl}
-            </div>
-            <button onClick={() => setShowRemoteModal(false)} className="h-10 w-full rounded-lg bg-[#FFD738] text-xs font-bold text-black">
-              Listo
-            </button>
-          </div>
-        </div>
+      {/* Modal de control remoto en la nube (Firebase 4G/5G) */}
+      {showRemoteModal && (
+        <CloudRemoteModal
+          title="Marcador remoto 4G/5G"
+          roomCode={remoteCode}
+          active={remoteEnabled}
+          busy={cloudBusy}
+          error={cloudError}
+          onStartRoom={ensureRemoteSession}
+          onStopRoom={stopRemoteSession}
+          onClose={() => setShowRemoteModal(false)}
+        />
       )}
     </div>
   );

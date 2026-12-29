@@ -176,7 +176,7 @@ export const DEFAULT_MATCH_CONFIG: MatchConfig = {
   },
   scoreboardStyle: 'tv_auto',
   destination: 'solo_grabar',
-  recordWhileStreaming: true,
+  recordWhileStreaming: false,
   highlightSeconds: 10,
   autoSaveReplayToDevice: true,
   muteMicOnAdBreak: true,
