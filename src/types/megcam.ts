@@ -192,3 +192,71 @@ export const DEFAULT_MATCH_CONFIG: MatchConfig = {
   bannerTextEnabled: false,
   bannerText: '',
 };
+
+export type NewsThemeId = 'noticiero' | 'corporativo' | 'urgente' | 'entrevista';
+
+export interface NewsHeadline {
+  id: string;
+  headline: string;
+  subheadline: string;
+}
+
+export interface NewsConfig {
+  theme: NewsThemeId;
+  channelName: string;
+  location: string;
+  headline: string;
+  subheadline: string;
+  lowerThirdVisible: boolean;
+  tickerEnabled: boolean;
+  tickerText: string;
+  speakerVisible: boolean;
+  speakerName: string;
+  speakerRole: string;
+  breakingActive: boolean;
+  savedHeadlines: NewsHeadline[];
+  sponsors: SponsorLogo[];
+  pauseScreens: PauseScreenConfig[];
+  muteMicOnAdBreak: boolean;
+  destination: StreamDestinationId;
+  rtmpUrl: string;
+  customLogoDataUrl: string | null;
+}
+
+export const NEWS_THEMES: { id: NewsThemeId; name: string; primary: string; accent: string; desc: string }[] = [
+  { id: 'noticiero', name: 'Noticiero TV', primary: '#DB3D36', accent: '#FFFFFF', desc: 'Zócalo clásico de noticias con barra roja y marquesina' },
+  { id: 'corporativo', name: 'Evento / Acto', primary: '#58A6D8', accent: '#FFD738', desc: 'Estilo limpio para conferencias, actos e inauguraciones' },
+  { id: 'urgente', name: 'Último momento', primary: '#DB3D36', accent: '#FFD738', desc: 'Alto impacto rojo y amarillo para coberturas urgentes' },
+  { id: 'entrevista', name: 'Entrevista / Show', primary: '#FFD738', accent: '#58A6D8', desc: 'Placa moderna para invitados, charlas y espectáculos' },
+];
+
+export const DEFAULT_NEWS_CONFIG: NewsConfig = {
+  theme: 'noticiero',
+  channelName: 'EN VIVO',
+  location: '',
+  headline: 'Cobertura especial en directo',
+  subheadline: 'Transmisión en alta definición desde el lugar de los hechos',
+  lowerThirdVisible: true,
+  tickerEnabled: true,
+  tickerText: 'Bienvenidos a nuestra transmisión en vivo · Suscribite al canal para recibir todas las novedades · Seguinos en redes sociales',
+  speakerVisible: false,
+  speakerName: 'Invitado especial',
+  speakerRole: 'Orador principal',
+  breakingActive: false,
+  savedHeadlines: [
+    { id: 'h1', headline: 'Cobertura especial en directo', subheadline: 'Seguimos minuto a minuto desde el lugar' },
+    { id: 'h2', headline: 'Palabras de los protagonistas', subheadline: 'Entrevista exclusiva en vivo' },
+    { id: 'h3', headline: 'Cierre de la jornada', subheadline: 'Gracias por acompañarnos en la transmisión' },
+  ],
+  sponsors: [],
+  pauseScreens: [
+    { id: 1, title: 'TANDA PUBLICITARIA', subtitle: 'Volvemos en instantes', imageDataUrl: null, mediaType: 'image', isAdBreak: true },
+    { id: 2, title: 'PAUSA', subtitle: 'En breve retomamos la transmisión', imageDataUrl: null, mediaType: 'image', isAdBreak: true },
+    { id: 3, title: 'PRÓXIMAMENTE', subtitle: 'Preparando la cobertura en vivo', imageDataUrl: null, mediaType: 'image', isAdBreak: false },
+    { id: 4, title: 'FIN DE TRANSMISIÓN', subtitle: 'Gracias por acompañarnos', imageDataUrl: null, mediaType: 'image', isAdBreak: false },
+  ],
+  muteMicOnAdBreak: true,
+  destination: 'solo_grabar',
+  rtmpUrl: '',
+  customLogoDataUrl: null,
+};

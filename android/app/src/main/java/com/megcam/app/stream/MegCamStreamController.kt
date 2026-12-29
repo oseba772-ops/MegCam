@@ -11,6 +11,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import com.megcam.app.data.MatchConfig
+import com.megcam.app.data.NewsConfig
+import com.megcam.app.data.NewsLiveState
 import com.megcam.app.data.ScoreState
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
@@ -32,12 +34,14 @@ enum class ConnectionStatus(val label: String) {
 class MegCamStreamController(
     private val context: Context,
     private val onStatusChange: (ConnectionStatus, String?) -> Unit,
-    private val onHighlightSaved: (File, Long) -> Unit
+    private val onHighlightSaved: (File, Long) -> Unit,
+    private val onHighlightError: (String) -> Unit = {}
 ) : ConnectChecker {
 
     private var rtmpCamera2: RtmpCamera2? = null
     private var overlayFilter: ImageObjectFilterRender? = null
     private val overlayRenderer = ScoreboardOverlayRenderer(context)
+    private val newsOverlayRenderer = NewsOverlayRenderer(context)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var surfaceReady = false
@@ -50,6 +54,7 @@ class MegCamStreamController(
     private var recordingStartMs: Long = 0L
     private var lastOverlayArgs: Triple<MatchConfig, ScoreState, Int>? = null
     private var lastReplaySec: Int? = null
+    private var lastNewsOverlayArgs: NewsOverlayArgs? = null
     private var manualRotationOffset: Int = 0
     private var currentFacing: CameraHelper.Facing = CameraHelper.Facing.BACK
     private var lastZoomLevel: Float = 1f
@@ -234,12 +239,35 @@ class MegCamStreamController(
         }
     }
 
+    private data class NewsOverlayArgs(
+        val config: NewsConfig,
+        val state: NewsLiveState,
+        val sponsorIndex: Int,
+        val tickerOffsetPx: Float
+    )
+
+    private fun pushOverlayBitmap(cam: RtmpCamera2, bmp: android.graphics.Bitmap) {
+        val current = overlayFilter
+        if (current == null) {
+            val created = ImageObjectFilterRender().also { filter ->
+                filter.setImage(bmp)
+                filter.setScale(100f, 100f)
+                filter.setPosition(TranslateTo.CENTER)
+            }
+            overlayFilter = created
+            cam.glInterface.setFilter(created)
+        } else {
+            current.setImage(bmp)
+        }
+    }
+
     fun updateOverlay(
         config: MatchConfig,
         state: ScoreState,
         sponsorIndex: Int,
         replayBannerSeconds: Int? = null
     ) {
+        lastNewsOverlayArgs = null
         lastOverlayArgs = Triple(config, state, sponsorIndex)
         lastReplaySec = replayBannerSeconds
         val cam = rtmpCamera2 ?: return
@@ -249,25 +277,38 @@ class MegCamStreamController(
 
         runCatching {
             val bmp = overlayRenderer.renderOverlayBitmap(config, state, sponsorIndex, replayBannerSeconds)
-            val current = overlayFilter
-            if (current == null) {
-                val created = ImageObjectFilterRender().also { filter ->
-                    filter.setImage(bmp)
-                    filter.setScale(100f, 100f)
-                    filter.setPosition(TranslateTo.CENTER)
-                }
-                overlayFilter = created
-                cam.glInterface.setFilter(created)
-            } else {
-                current.setImage(bmp)
-            }
+            pushOverlayBitmap(cam, bmp)
+        }
+    }
+
+    fun updateNewsOverlay(
+        config: NewsConfig,
+        state: NewsLiveState,
+        sponsorIndex: Int,
+        tickerOffsetPx: Float
+    ) {
+        lastOverlayArgs = null
+        lastReplaySec = null
+        lastNewsOverlayArgs = NewsOverlayArgs(config, state, sponsorIndex, tickerOffsetPx)
+        val cam = rtmpCamera2 ?: return
+        if (!surfaceReady || isDisposed) return
+        if (!runCatching { cam.isOnPreview || cam.isStreaming }.getOrDefault(false)) return
+
+        runCatching {
+            val bmp = newsOverlayRenderer.renderOverlayBitmap(config, state, sponsorIndex, tickerOffsetPx)
+            pushOverlayBitmap(cam, bmp)
         }
     }
 
     private fun reapplyOverlay() {
-        val args = lastOverlayArgs ?: return
+        val sportsArgs = lastOverlayArgs
+        val newsArgs = lastNewsOverlayArgs
         overlayFilter = null
-        updateOverlay(args.first, args.second, args.third, lastReplaySec)
+        if (sportsArgs != null) {
+            updateOverlay(sportsArgs.first, sportsArgs.second, sportsArgs.third, lastReplaySec)
+        } else if (newsArgs != null) {
+            updateNewsOverlay(newsArgs.config, newsArgs.state, newsArgs.sponsorIndex, newsArgs.tickerOffsetPx)
+        }
     }
 
     private fun prepareBestBroadcastProfile(cam: RtmpCamera2, rotation: Int): Boolean {
@@ -367,24 +408,35 @@ class MegCamStreamController(
         val duration = if (recordingStartMs > 0L) System.currentTimeMillis() - recordingStartMs else 0L
         activeRecordingFile = null
         recordingStartMs = 0L
+        if (file != null && file.exists() && file.length() > 0L) {
+            Thread {
+                runCatching { Thread.sleep(250L) }
+                exportToDeviceGallery(file)
+            }.start()
+        }
         onStatusChange(ConnectionStatus.IDLE, null)
         return file to duration
     }
 
     fun saveHighlightClip(seconds: Int, destinationFile: File): Boolean {
         val source = activeRecordingFile ?: return false
-        if (!source.exists()) return false
+        if (!source.exists() || source.length() < 1024L) return false
         val durationMs = (System.currentTimeMillis() - recordingStartMs).coerceAtLeast(1000L)
         val startUs = ((durationMs - seconds * 1000L).coerceAtLeast(0L)) * 1000L
         destinationFile.parentFile?.mkdirs()
 
         Thread {
-            val ok = runCatching {
+            val result = runCatching {
                 trimMp4Segment(source, destinationFile, startUs)
-            }.getOrDefault(false)
-            if (ok) {
+            }
+            if (result.getOrDefault(false)) {
                 exportToDeviceGallery(destinationFile)
                 mainHandler.post { onHighlightSaved(destinationFile, seconds * 1000L) }
+            } else {
+                runCatching { if (destinationFile.exists()) destinationFile.delete() }
+                mainHandler.post {
+                    onHighlightError("Android no puede recortar un MP4 abierto en vivo. Al detener la grabación el video completo se guarda en Movies/MegCam.")
+                }
             }
         }.start()
         return true

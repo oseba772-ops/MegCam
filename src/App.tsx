@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { HomeScreen } from './components/HomeScreen';
 import { WizardScreen } from './components/WizardScreen';
 import { BroadcastScreen } from './components/BroadcastScreen';
+import { NewsBroadcastScreen } from './components/NewsBroadcastScreen';
 import { GalleryScreen } from './components/GalleryScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { RemoteControllerScreen } from './components/RemoteControllerScreen';
@@ -11,15 +12,18 @@ import {
   listRecordedMedia,
   loadEncryptedRtmpKey,
   loadMatchConfig,
+  loadNewsConfig,
   saveEncryptedRtmpKey,
   saveMatchConfig,
+  saveNewsConfig,
 } from './lib/secureStorage';
-import { MatchConfig, RecordedItem } from './types/megcam';
+import { MatchConfig, NewsConfig, RecordedItem } from './types/megcam';
 
 type AppRoute =
   | { name: 'home' }
   | { name: 'wizard' }
   | { name: 'broadcast' }
+  | { name: 'news' }
   | { name: 'gallery'; highlightsOnly: boolean }
   | { name: 'settings' }
   | { name: 'remote'; initialCode?: string };
@@ -33,6 +37,7 @@ export default function App() {
   });
 
   const [config, setConfig] = useState<MatchConfig>(() => loadMatchConfig());
+  const [newsConfig, setNewsConfig] = useState<NewsConfig>(() => loadNewsConfig());
   const [rtmpKey, setRtmpKey] = useState('');
   const [recordings, setRecordings] = useState<RecordedItem[]>([]);
 
@@ -46,6 +51,11 @@ export default function App() {
   function updateConfig(next: MatchConfig) {
     setConfig(next);
     saveMatchConfig(next);
+  }
+
+  function updateNewsConfig(next: NewsConfig) {
+    setNewsConfig(next);
+    saveNewsConfig(next);
   }
 
   async function handleSaveRtmpKey(plain: string) {
@@ -81,6 +91,17 @@ export default function App() {
       <BroadcastScreen
         config={config}
         onConfigChange={updateConfig}
+        onMediaSaved={(item) => setRecordings((prev) => [item, ...prev])}
+        onExit={() => setRoute({ name: 'home' })}
+      />
+    );
+  }
+
+  if (route.name === 'news') {
+    return (
+      <NewsBroadcastScreen
+        config={newsConfig}
+        onConfigChange={updateNewsConfig}
         onMediaSaved={(item) => setRecordings((prev) => [item, ...prev])}
         onExit={() => setRoute({ name: 'home' })}
       />
@@ -128,6 +149,7 @@ export default function App() {
       highlightsCount={recordings.filter((r) => r.isHighlight).length}
       onNewMatch={() => setRoute({ name: 'wizard' })}
       onQuickResume={() => setRoute({ name: 'broadcast' })}
+      onOpenNews={() => setRoute({ name: 'news' })}
       onOpenVideos={() => setRoute({ name: 'gallery', highlightsOnly: false })}
       onOpenHighlights={() => setRoute({ name: 'gallery', highlightsOnly: true })}
       onOpenRemote={() => setRoute({ name: 'remote' })}

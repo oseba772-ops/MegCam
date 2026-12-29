@@ -1,4 +1,4 @@
-import { Bolt, ChevronRight, Download, Radio, Settings, Smartphone, Video } from 'lucide-react';
+import { Bolt, ChevronRight, Download, Newspaper, Radio, Settings, Smartphone, Video } from 'lucide-react';
 import { MatchConfig, MEGCAM_ARENA_BACKDROP, MEGCAM_DEFAULT_LOGO } from '../types/megcam';
 import { getSportById } from '../data/sports';
 
@@ -8,6 +8,7 @@ interface HomeScreenProps {
   highlightsCount: number;
   onNewMatch: () => void;
   onQuickResume: () => void;
+  onOpenNews: () => void;
   onOpenVideos: () => void;
   onOpenHighlights: () => void;
   onOpenRemote: () => void;
@@ -20,6 +21,7 @@ export function HomeScreen({
   highlightsCount,
   onNewMatch,
   onQuickResume,
+  onOpenNews,
   onOpenVideos,
   onOpenHighlights,
   onOpenRemote,
@@ -91,13 +93,20 @@ export function HomeScreen({
                 className="inline-flex h-12 items-center gap-2 rounded-xl bg-[#FFD738] px-6 text-sm font-bold text-black transition-colors hover:bg-[#ffe063] whitespace-nowrap shrink-0"
               >
                 <Radio className="h-4 w-4" />
-                Asistente de 4 pasos
+                Nuevo partido
+              </button>
+              <button
+                onClick={onOpenNews}
+                className="inline-flex h-12 items-center gap-2 rounded-xl border border-[#DB3D36] bg-[#DB3D36]/15 px-6 text-sm font-bold text-white transition-colors hover:bg-[#DB3D36] whitespace-nowrap shrink-0"
+              >
+                <Newspaper className="h-4 w-4" />
+                Eventos / Noticias
               </button>
               <button
                 onClick={onQuickResume}
-                className="inline-flex h-12 items-center gap-2 rounded-xl border border-[#23262C] bg-[#0C0D0F] px-6 text-sm font-semibold text-white transition-colors hover:border-[#58A6D8] hover:text-[#58A6D8] whitespace-nowrap shrink-0"
+                className="inline-flex h-12 items-center gap-2 rounded-xl border border-[#23262C] bg-[#0C0D0F] px-5 text-sm font-semibold text-white transition-colors hover:border-[#58A6D8] hover:text-[#58A6D8] whitespace-nowrap shrink-0"
               >
-                Abrir cámara ahora
+                Cámara deportiva
               </button>
             </div>
 

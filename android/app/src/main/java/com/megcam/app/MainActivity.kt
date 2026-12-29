@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.SurfaceHolder
 import android.view.WindowManager
 import android.widget.VideoView
@@ -66,7 +68,10 @@ import com.megcam.app.stream.ConnectionStatus
 import com.megcam.app.stream.MegCamStreamController
 import com.megcam.app.ui.theme.*
 import com.pedro.library.view.OpenGlView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -74,6 +79,7 @@ sealed class MegCamScreen {
     data object Home : MegCamScreen()
     data class Wizard(val step: Int = 1) : MegCamScreen()
     data object Broadcast : MegCamScreen()
+    data object NewsBroadcast : MegCamScreen()
     data class Gallery(val highlightsOnly: Boolean = false) : MegCamScreen()
     data object Settings : MegCamScreen()
 }
@@ -189,6 +195,7 @@ private fun MegCamRootApp(
     val context = LocalContext.current
     var screen by remember { mutableStateOf<MegCamScreen>(MegCamScreen.Home) }
     var config by remember { mutableStateOf(prefs.loadMatchConfig()) }
+    var newsConfig by remember { mutableStateOf(prefs.loadNewsConfig()) }
     var rtmpKey by remember { mutableStateOf(prefs.getRtmpKey()) }
     var recordings by remember { mutableStateOf(prefs.loadRecordings()) }
     var scoreState by remember { mutableStateOf(ScoreState(timerSeconds = config.sport.defaultDurationSeconds)) }
@@ -198,8 +205,13 @@ private fun MegCamRootApp(
         prefs.saveMatchConfig(updated)
     }
 
+    val updateNewsConfig: (NewsConfig) -> Unit = { updated ->
+        newsConfig = updated
+        prefs.saveNewsConfig(updated)
+    }
+
     LaunchedEffect(screen) {
-        onOrientationChange(screen is MegCamScreen.Broadcast)
+        onOrientationChange(screen is MegCamScreen.Broadcast || screen is MegCamScreen.NewsBroadcast)
     }
 
     when (val current = screen) {
@@ -210,6 +222,7 @@ private fun MegCamRootApp(
                 scoreState = ScoreState(timerSeconds = config.sport.defaultDurationSeconds)
                 screen = MegCamScreen.Wizard(1)
             },
+            onOpenNews = { screen = MegCamScreen.NewsBroadcast },
             onOpenVideos = { screen = MegCamScreen.Gallery(false) },
             onOpenHighlights = { screen = MegCamScreen.Gallery(true) },
             onOpenSettings = { screen = MegCamScreen.Settings }
@@ -238,6 +251,25 @@ private fun MegCamRootApp(
             scoreState = scoreState,
             onConfigChange = updateConfig,
             onScoreStateChange = { scoreState = it },
+            onMediaSaved = { media ->
+                val updated = listOf(media) + recordings
+                recordings = updated
+                prefs.saveRecordings(updated)
+            },
+            onExit = {
+                context.stopService(Intent(context, BroadcastForegroundService::class.java))
+                screen = MegCamScreen.Home
+            }
+        )
+
+        is MegCamScreen.NewsBroadcast -> NewsBroadcastScreen(
+            config = newsConfig,
+            rtmpKey = rtmpKey,
+            onConfigChange = updateNewsConfig,
+            onRtmpKeyChange = {
+                rtmpKey = it
+                prefs.saveRtmpKey(it)
+            },
             onMediaSaved = { media ->
                 val updated = listOf(media) + recordings
                 recordings = updated
@@ -295,6 +327,7 @@ private fun HomeScreen(
     recordingsCount: Int,
     highlightsCount: Int,
     onNewMatch: () -> Unit,
+    onOpenNews: () -> Unit,
     onOpenVideos: () -> Unit,
     onOpenHighlights: () -> Unit,
     onOpenSettings: () -> Unit
@@ -304,9 +337,9 @@ private fun HomeScreen(
             .fillMaxSize()
             .background(MegBlack)
             .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -322,10 +355,10 @@ private fun HomeScreen(
             )
             Column {
                 Text("MegCam", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = MegYellow)
-                Text("Transmisión y grabación deportiva en vivo", color = MegMuted, fontSize = 14.sp)
+                Text("Transmisión deportiva y de eventos en vivo", color = MegMuted, fontSize = 14.sp)
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
 
         HomeMenuCard(
             title = "Nuevo partido",
@@ -333,6 +366,13 @@ private fun HomeScreen(
             accent = MegYellow,
             icon = Icons.Default.Videocam,
             onClick = onNewMatch
+        )
+        HomeMenuCard(
+            title = "Eventos / Noticias",
+            subtitle = "Zócalos TV, marquesina deslizante, oradores y último momento",
+            accent = MegRed,
+            icon = Icons.Default.Campaign,
+            onClick = onOpenNews
         )
         HomeMenuCard(
             title = "Videos guardados",
@@ -397,29 +437,37 @@ private fun WizardScreen(
     onLaunchBroadcast: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val latestConfig by rememberUpdatedState(config)
     var pendingTarget by remember { mutableStateOf<String?>(null) }
 
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val videoFlag = isVideoUri(context, uri)
-        val localPath = copyUriToInternalMedia(context, uri, videoFlag)
-        when (val target = pendingTarget) {
-            "home_crest" -> onConfigChange(config.copy(home = config.home.copy(crestUri = localPath)))
-            "away_crest" -> onConfigChange(config.copy(away = config.away.copy(crestUri = localPath)))
-            "sponsor" -> if (config.sponsorUris.size < 6) {
-                onConfigChange(config.copy(sponsorUris = config.sponsorUris + localPath))
+        val target = pendingTarget
+        pendingTarget = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val (videoFlag, localPath) = withContext(Dispatchers.IO) {
+                val vf = isVideoUri(context, uri)
+                vf to copyUriToInternalMedia(context, uri, vf)
             }
-            else -> if (target != null && target.startsWith("pause_")) {
-                val id = target.removePrefix("pause_").toIntOrNull()
-                if (id != null) {
-                    val updated = config.pauseScreens.map { p ->
-                        if (p.id == id) p.copy(imageUri = localPath, isVideo = videoFlag) else p
+            val cfg = latestConfig
+            when (target) {
+                "home_crest" -> onConfigChange(cfg.copy(home = cfg.home.copy(crestUri = localPath)))
+                "away_crest" -> onConfigChange(cfg.copy(away = cfg.away.copy(crestUri = localPath)))
+                "sponsor" -> if (cfg.sponsorUris.size < 6) {
+                    onConfigChange(cfg.copy(sponsorUris = cfg.sponsorUris + localPath))
+                }
+                else -> if (target.startsWith("pause_")) {
+                    val id = target.removePrefix("pause_").toIntOrNull()
+                    if (id != null) {
+                        val updated = cfg.pauseScreens.map { p ->
+                            if (p.id == id) p.copy(imageUri = localPath, isVideo = videoFlag) else p
+                        }
+                        onConfigChange(cfg.copy(pauseScreens = updated))
                     }
-                    onConfigChange(config.copy(pauseScreens = updated))
                 }
             }
         }
-        pendingTarget = null
     }
 
     val launchMediaPicker: (String) -> Unit = { target ->
@@ -890,6 +938,9 @@ private fun BroadcastScreen(
         bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
     }
 
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
     val streamController = remember {
         MegCamStreamController(
             context = context,
@@ -911,6 +962,9 @@ private fun BroadcastScreen(
                     )
                 )
                 noticeText = "Repetición de ${dur / 1000}s guardada en Movies/MegCam"
+            },
+            onHighlightError = { msg ->
+                noticeText = msg
             }
         )
     }
@@ -940,9 +994,9 @@ private fun BroadcastScreen(
         val target = File(context.filesDir, "highlights/repeticion_${sec}s_${System.currentTimeMillis()}.mp4")
         val started = streamController.saveHighlightClip(sec, target)
         noticeText = if (started) {
-            "REPETICIÓN ${sec}s activada y guardando en el dispositivo"
+            "REPETICIÓN ${sec}s activada"
         } else {
-            "Iniciá grabación para guardar el archivo de repetición (${sec}s)"
+            "Iniciá grabación para guardar el archivo (${sec}s)"
         }
     }
 
@@ -950,21 +1004,31 @@ private fun BroadcastScreen(
         val slotId = pendingPauseUploadId
         pendingPauseUploadId = null
         if (uri == null || slotId == null) return@rememberLauncherForActivityResult
-        val videoFlag = isVideoUri(context, uri)
-        val localPath = copyUriToInternalMedia(context, uri, videoFlag)
-        val updated = latestConfig.pauseScreens.map { p ->
-            if (p.id == slotId) p.copy(imageUri = localPath, isVideo = videoFlag) else p
+        noticeText = "Cargando archivo en pausa $slotId…"
+        scope.launch {
+            val (videoFlag, localPath) = withContext(Dispatchers.IO) {
+                val vf = isVideoUri(context, uri)
+                vf to copyUriToInternalMedia(context, uri, vf)
+            }
+            val updated = latestConfig.pauseScreens.map { p ->
+                if (p.id == slotId) p.copy(imageUri = localPath, isVideo = videoFlag) else p
+            }
+            onConfigChange(latestConfig.copy(pauseScreens = updated))
+            noticeText = "${if (videoFlag) "Video" else "Imagen"} cargada en pausa $slotId"
         }
-        onConfigChange(latestConfig.copy(pauseScreens = updated))
-        noticeText = "${if (videoFlag) "Video" else "Imagen"} cargada en pausa $slotId"
     }
 
     val sponsorMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null || latestConfig.sponsorUris.size >= 6) return@rememberLauncherForActivityResult
-        val videoFlag = isVideoUri(context, uri)
-        val localPath = copyUriToInternalMedia(context, uri, videoFlag)
-        onConfigChange(latestConfig.copy(sponsorUris = latestConfig.sponsorUris + localPath))
-        noticeText = "Patrocinador agregado (${latestConfig.sponsorUris.size + 1}/6)"
+        noticeText = "Cargando patrocinador…"
+        scope.launch {
+            val (_, localPath) = withContext(Dispatchers.IO) {
+                val vf = isVideoUri(context, uri)
+                vf to copyUriToInternalMedia(context, uri, vf)
+            }
+            onConfigChange(latestConfig.copy(sponsorUris = latestConfig.sponsorUris + localPath))
+            noticeText = "Patrocinador agregado (${latestConfig.sponsorUris.size + 1}/6)"
+        }
     }
 
     val remoteServer = remember {
@@ -972,14 +1036,28 @@ private fun BroadcastScreen(
             getConfig = { latestConfig },
             getState = { latestScore },
             onScoreAction = { team, delta, wicket ->
-                onScoreStateChange(SportsRules.applyScore(latestConfig.sport, latestScore, team == "home", delta, wicket))
+                mainHandler.post {
+                    onScoreStateChange(SportsRules.applyScore(latestConfig.sport, latestScore, team == "home", delta, wicket))
+                }
             },
             onPeriodAction = { delta ->
-                onScoreStateChange(latestScore.copy(period = (latestScore.period + delta).coerceAtLeast(1)))
+                mainHandler.post {
+                    onScoreStateChange(latestScore.copy(period = (latestScore.period + delta).coerceAtLeast(1)))
+                }
             },
-            onTimerToggle = { onScoreStateChange(latestScore.copy(timerRunning = !latestScore.timerRunning)) },
-            onTimerReset = { onScoreStateChange(latestScore.copy(timerSeconds = latestConfig.sport.defaultDurationSeconds, timerRunning = false)) },
-            onPauseSelect = { id -> applyPauseSelection(id) }
+            onTimerToggle = {
+                mainHandler.post {
+                    onScoreStateChange(latestScore.copy(timerRunning = !latestScore.timerRunning))
+                }
+            },
+            onTimerReset = {
+                mainHandler.post {
+                    onScoreStateChange(latestScore.copy(timerSeconds = latestConfig.sport.defaultDurationSeconds, timerRunning = false))
+                }
+            },
+            onPauseSelect = { id ->
+                mainHandler.post { applyPauseSelection(id) }
+            }
         )
     }
 
@@ -1144,34 +1222,43 @@ private fun BroadcastScreen(
 
             // Si hay una tanda publicitaria en VIDEO activa, se reproduce a pantalla completa en LOOP hasta que el usuario detenga
             if (activePause != null && activePause.isVideo && !activePause.imageUri.isNullOrBlank()) {
-                AndroidView(
-                    factory = { ctx ->
-                        VideoView(ctx).apply {
-                            setZOrderMediaOverlay(true)
-                            setOnPreparedListener { mp ->
-                                mp.isLooping = true
-                                mp.setVolume(0f, 0f)
-                                start()
+                val mediaUriStr = activePause.imageUri
+                val localFileExists = !mediaUriStr.startsWith("/") || File(mediaUriStr).exists()
+                if (localFileExists) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                setZOrderMediaOverlay(true)
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = true
+                                    mp.setVolume(0f, 0f)
+                                    start()
+                                }
+                                setOnErrorListener { _, _, _ ->
+                                    true
+                                }
+                                tag = mediaUriStr
+                                val targetUri = if (mediaUriStr.startsWith("/")) {
+                                    Uri.fromFile(File(mediaUriStr))
+                                } else Uri.parse(mediaUriStr)
+                                runCatching { setVideoURI(targetUri) }
                             }
-                            tag = activePause.imageUri
-                            val targetUri = if (activePause.imageUri.startsWith("/")) {
-                                Uri.fromFile(File(activePause.imageUri))
-                            } else Uri.parse(activePause.imageUri)
-                            setVideoURI(targetUri)
-                        }
-                    },
-                    update = { vv ->
-                        val targetUri = if (activePause.imageUri.startsWith("/")) {
-                            Uri.fromFile(File(activePause.imageUri))
-                        } else Uri.parse(activePause.imageUri)
-                        if (vv.tag != activePause.imageUri) {
-                            vv.tag = activePause.imageUri
-                            vv.setVideoURI(targetUri)
-                            vv.start()
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                        },
+                        update = { vv ->
+                            val targetUri = if (mediaUriStr.startsWith("/")) {
+                                Uri.fromFile(File(mediaUriStr))
+                            } else Uri.parse(mediaUriStr)
+                            if (vv.tag != mediaUriStr) {
+                                vv.tag = mediaUriStr
+                                runCatching {
+                                    vv.setVideoURI(targetUri)
+                                    vv.start()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             // Botón expandir / contraer pantalla completa en esquina superior derecha (lejos de botones del sistema)
@@ -1877,6 +1964,953 @@ private fun BroadcastScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showTimerDialog = false }) { Text("Cancelar", color = MegMuted) }
+            }
+        )
+    }
+
+    if (showExitConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitConfirmDialog = false },
+            containerColor = MegSurface,
+            title = { Text("¿Salir del vivo?", color = MegYellow, fontWeight = FontWeight.Bold) },
+            text = { Text("Estás transmitiendo o grabando. Si salís se va a detener la emisión.", color = MegWhite) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExitConfirmDialog = false
+                        onExit()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite)
+                ) { Text("Salir igual", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitConfirmDialog = false }) { Text("Seguir transmitiendo", color = MegGreen) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun NewsBroadcastScreen(
+    config: NewsConfig,
+    rtmpKey: String,
+    onConfigChange: (NewsConfig) -> Unit,
+    onRtmpKeyChange: (String) -> Unit,
+    onMediaSaved: (RecordedMedia) -> Unit,
+    onExit: () -> Unit
+) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val scope = rememberCoroutineScope()
+
+    var liveState by remember {
+        mutableStateOf(
+            NewsLiveState(
+                headline = config.headlines.firstOrNull()?.title ?: "COBERTURA ESPECIAL EN VIVO",
+                subheadline = config.headlines.firstOrNull()?.subtitle ?: "Seguimos minuto a minuto las últimas novedades"
+            )
+        )
+    }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var micMuted by remember { mutableStateOf(false) }
+    var micBeforeAdBreak by remember { mutableStateOf<Boolean?>(null) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var cameraRotationDeg by remember { mutableIntStateOf(0) }
+    var isLiveOrRec by remember { mutableStateOf(false) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
+    var showOptionsDialog by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf(ConnectionStatus.IDLE) }
+    var statusDetail by remember { mutableStateOf<String?>(null) }
+    var sponsorIndex by remember { mutableIntStateOf(0) }
+    var tickerOffsetPx by remember { mutableFloatStateOf(0f) }
+    var surfaceVersion by remember { mutableIntStateOf(0) }
+    var noticeText by remember { mutableStateOf<String?>(null) }
+    var pendingPauseUploadId by remember { mutableStateOf<Int?>(null) }
+    var adLoopActive by remember { mutableStateOf(false) }
+    var controlTab by remember { mutableIntStateOf(0) } // 0=Zócalo, 1=Cola, 2=Orador, 3=Marquesina
+
+    val latestConfig by rememberUpdatedState(config)
+    val latestLive by rememberUpdatedState(liveState)
+    val latestMicMuted by rememberUpdatedState(micMuted)
+    val latestMicBeforeAd by rememberUpdatedState(micBeforeAdBreak)
+
+    var hasPermissions by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val batteryPct = remember {
+        val bm = context.getSystemService(BatteryManager::class.java)
+        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+    }
+
+    val streamController = remember {
+        MegCamStreamController(
+            context = context,
+            onStatusChange = { st, detail ->
+                status = st
+                statusDetail = detail
+            },
+            onHighlightSaved = { _, _ -> },
+            onHighlightError = { msg -> noticeText = msg }
+        )
+    }
+
+    val applyPauseSelection: (Int?) -> Unit = { pauseId ->
+        val nextPause = latestConfig.pauseScreens.firstOrNull { it.id == pauseId }
+        val isAd = nextPause?.isAdBreak == true
+        if (isAd && latestConfig.muteMicOnAdBreak) {
+            if (latestMicBeforeAd == null) {
+                micBeforeAdBreak = latestMicMuted
+            }
+            micMuted = true
+            streamController.setAudioMuted(true)
+            noticeText = "Tanda activa: micrófono silenciado automáticamente"
+        } else if (latestMicBeforeAd != null) {
+            val restored = latestMicBeforeAd!!
+            micMuted = restored
+            streamController.setAudioMuted(restored)
+            micBeforeAdBreak = null
+            noticeText = if (restored) "De vuelta en vivo (micrófono silenciado)" else "De vuelta en vivo (micrófono activo)"
+        }
+        liveState = latestLive.copy(activePauseScreenId = pauseId)
+    }
+
+    val channelLogoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        noticeText = "Cargando logo del canal…"
+        scope.launch {
+            val localPath = withContext(Dispatchers.IO) { copyUriToInternalMedia(context, uri, false) }
+            onConfigChange(latestConfig.copy(channelLogoUri = localPath))
+            noticeText = "Logo del canal actualizado"
+        }
+    }
+
+    val sponsorMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null || latestConfig.sponsorUris.size >= 6) return@rememberLauncherForActivityResult
+        noticeText = "Cargando patrocinador…"
+        scope.launch {
+            val localPath = withContext(Dispatchers.IO) {
+                val vf = isVideoUri(context, uri)
+                copyUriToInternalMedia(context, uri, vf)
+            }
+            onConfigChange(latestConfig.copy(sponsorUris = latestConfig.sponsorUris + localPath))
+            noticeText = "Patrocinador agregado (${latestConfig.sponsorUris.size + 1}/6)"
+        }
+    }
+
+    val pauseMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val slotId = pendingPauseUploadId
+        pendingPauseUploadId = null
+        if (uri == null || slotId == null) return@rememberLauncherForActivityResult
+        noticeText = "Cargando archivo en pausa $slotId…"
+        scope.launch {
+            val (videoFlag, localPath) = withContext(Dispatchers.IO) {
+                val vf = isVideoUri(context, uri)
+                vf to copyUriToInternalMedia(context, uri, vf)
+            }
+            val updated = latestConfig.pauseScreens.map { p ->
+                if (p.id == slotId) p.copy(imageUri = localPath, isVideo = videoFlag) else p
+            }
+            onConfigChange(latestConfig.copy(pauseScreens = updated))
+            noticeText = "${if (videoFlag) "Video" else "Imagen"} cargada en pausa $slotId"
+        }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        hasPermissions = result[Manifest.permission.CAMERA] == true && result[Manifest.permission.RECORD_AUDIO] == true
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasPermissions) {
+            val perms = buildList {
+                add(Manifest.permission.CAMERA)
+                add(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            permLauncher.launch(perms.toTypedArray())
+        }
+    }
+
+    LaunchedEffect(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
+        delay(120)
+        streamController.syncDisplayRotation()
+    }
+
+    BackHandler {
+        when {
+            showOptionsDialog -> showOptionsDialog = false
+            showExitConfirmDialog -> showExitConfirmDialog = false
+            isFullscreen -> isFullscreen = false
+            isLiveOrRec -> showExitConfirmDialog = true
+            else -> onExit()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { streamController.dispose() }
+    }
+
+    LaunchedEffect(config.sponsorUris.size) {
+        if (config.sponsorUris.size > 1) {
+            while (true) {
+                delay(8000)
+                sponsorIndex = (sponsorIndex + 1) % config.sponsorUris.size
+            }
+        } else {
+            sponsorIndex = 0
+        }
+    }
+
+    LaunchedEffect(liveState.showTicker, liveState.activePauseScreenId) {
+        if (liveState.showTicker && liveState.activePauseScreenId == null) {
+            while (latestLive.showTicker && latestLive.activePauseScreenId == null) {
+                delay(120)
+                tickerOffsetPx += 14f
+            }
+        }
+    }
+
+    LaunchedEffect(noticeText) {
+        if (noticeText != null) {
+            delay(3200)
+            noticeText = null
+        }
+    }
+
+    LaunchedEffect(adLoopActive, liveState.activePauseScreenId, config.pauseScreens) {
+        if (!adLoopActive || liveState.activePauseScreenId == null) return@LaunchedEffect
+        val loaded = config.pauseScreens.filter { !it.imageUri.isNullOrBlank() }
+        if (loaded.size <= 1) return@LaunchedEffect
+        while (adLoopActive && latestLive.activePauseScreenId != null) {
+            delay(10_000)
+            val currentIdx = loaded.indexOfFirst { it.id == latestLive.activePauseScreenId }
+            val nextAd = loaded[(currentIdx + 1) % loaded.size]
+            applyPauseSelection(nextAd.id)
+        }
+    }
+
+    LaunchedEffect(config, liveState, sponsorIndex, tickerOffsetPx, surfaceVersion) {
+        streamController.updateNewsOverlay(config, liveState, sponsorIndex, tickerOffsetPx)
+    }
+
+    val activePause = config.pauseScreens.firstOrNull { it.id == liveState.activePauseScreenId }
+    val isLandscapeReady = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MegBlack)
+    ) {
+        val previewW = if (isFullscreen) maxWidth else maxWidth * 0.44f
+        val previewH = if (isFullscreen) maxHeight else (previewW * 9f / 16f).coerceAtMost(maxHeight * 0.56f)
+
+        // Vista de cámara persistente en horizontal fija
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .width(previewW)
+                .height(previewH)
+                .background(Color.Black)
+                .border(if (isFullscreen) 0.dp else 1.dp, if (isFullscreen) Color.Transparent else MegBorder)
+        ) {
+            if (hasPermissions && isLandscapeReady) {
+                AndroidView(
+                    factory = { ctx ->
+                        OpenGlView(ctx).also { view ->
+                            streamController.attachPreview(view)
+                            view.holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) {
+                                    streamController.onSurfaceReady()
+                                    surfaceVersion += 1
+                                }
+
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+
+                                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    streamController.onSurfaceDestroyed()
+                                }
+                            })
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (hasPermissions) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Fijando horizontal…", color = MegYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Falta permiso de cámara", color = MegWhite, fontSize = 11.sp)
+                    Button(
+                        onClick = { permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) },
+                        colors = ButtonDefaults.buttonColors(containerColor = MegYellow, contentColor = MegBlack)
+                    ) { Text("Permitir", fontSize = 11.sp) }
+                }
+            }
+
+            // Video publicitario en loop a pantalla completa con protección contra errores
+            if (activePause != null && activePause.isVideo && !activePause.imageUri.isNullOrBlank()) {
+                val mediaUriStr = activePause.imageUri
+                val localFileExists = !mediaUriStr.startsWith("/") || File(mediaUriStr).exists()
+                if (localFileExists) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                setZOrderMediaOverlay(true)
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = true
+                                    mp.setVolume(0f, 0f)
+                                    start()
+                                }
+                                setOnErrorListener { _, _, _ -> true }
+                                tag = mediaUriStr
+                                val targetUri = if (mediaUriStr.startsWith("/")) Uri.fromFile(File(mediaUriStr)) else Uri.parse(mediaUriStr)
+                                runCatching { setVideoURI(targetUri) }
+                            }
+                        },
+                        update = { vv ->
+                            val targetUri = if (mediaUriStr.startsWith("/")) Uri.fromFile(File(mediaUriStr)) else Uri.parse(mediaUriStr)
+                            if (vv.tag != mediaUriStr) {
+                                vv.tag = mediaUriStr
+                                runCatching {
+                                    vv.setVideoURI(targetUri)
+                                    vv.start()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = { isFullscreen = !isFullscreen },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .size(40.dp)
+                    .background(Color.Black.copy(alpha = 0.78f), CircleShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+            ) {
+                Icon(
+                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    contentDescription = "Pantalla completa",
+                    tint = MegYellow,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            // Controles en pantalla completa: Zoom + ángulo + Último Momento + Detener tanda + Opciones + Estudio
+            if (isFullscreen) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(16.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("ZOOM ${"%.1f".format(zoom)}x", color = MegYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Slider(
+                        value = zoom,
+                        onValueChange = {
+                            zoom = it
+                            streamController.setZoom(it)
+                        },
+                        valueRange = 1f..4f,
+                        modifier = Modifier.weight(1f).height(26.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = MegYellow,
+                            activeTrackColor = MegYellow,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            cameraRotationDeg = streamController.rotateCameraAngle()
+                            noticeText = "Ángulo: $cameraRotationDeg°"
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MegElevated, contentColor = MegYellow)
+                    ) { Text("${cameraRotationDeg}°", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    Button(
+                        onClick = { liveState = latestLive.copy(breakingActive = !latestLive.breakingActive) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (liveState.breakingActive) MegRed else MegElevated,
+                            contentColor = MegWhite
+                        )
+                    ) { Text("Urgente", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    if (activePause != null) {
+                        Button(
+                            onClick = {
+                                adLoopActive = false
+                                applyPauseSelection(null)
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(34.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite)
+                        ) { Text("Detener tanda", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    Button(
+                        onClick = { isFullscreen = false },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MegYellow, contentColor = MegBlack)
+                    ) { Text("Estudio", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+
+        if (!isFullscreen) {
+            // Controles rápidos debajo de la cámara (izquierda)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = previewH + 6.dp, start = 10.dp, end = 10.dp)
+                    .width(previewW - 20.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("ZOOM ${"%.1f".format(zoom)}x", color = MegYellow, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Slider(
+                        value = zoom,
+                        onValueChange = {
+                            zoom = it
+                            streamController.setZoom(it)
+                        },
+                        valueRange = 1f..4f,
+                        modifier = Modifier.weight(1f).height(24.dp),
+                        colors = SliderDefaults.colors(thumbColor = MegYellow, activeTrackColor = MegYellow)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            micMuted = !micMuted
+                            micBeforeAdBreak = null
+                            streamController.setAudioMuted(micMuted)
+                        },
+                        modifier = Modifier.size(34.dp).background(MegSurface, CircleShape).border(1.dp, if (micMuted) MegRed else MegBorder, CircleShape)
+                    ) {
+                        Icon(if (micMuted) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = "Mic", tint = if (micMuted) MegRed else MegWhite, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(
+                        onClick = { streamController.switchCamera() },
+                        modifier = Modifier.size(34.dp).background(MegSurface, CircleShape).border(1.dp, MegBorder, CircleShape)
+                    ) {
+                        Icon(Icons.Default.Cameraswitch, contentDescription = "Cambiar cámara", tint = MegWhite, modifier = Modifier.size(16.dp))
+                    }
+                    Button(
+                        onClick = {
+                            cameraRotationDeg = streamController.rotateCameraAngle()
+                            noticeText = "Ángulo: $cameraRotationDeg°"
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MegSurface, contentColor = MegYellow)
+                    ) { Text("${cameraRotationDeg}°", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    Button(
+                        onClick = { liveState = latestLive.copy(breakingActive = !latestLive.breakingActive) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp).weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (liveState.breakingActive) MegRed else MegElevated,
+                            contentColor = MegWhite
+                        )
+                    ) { Text(if (liveState.breakingActive) "QUITAR URGENTE" else "ÚLTIMO MOMENTO", fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+                }
+            }
+
+            // Panel derecho: Consola de Eventos / Noticias
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .width(maxWidth - previewW)
+                    .height(maxHeight - 54.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(
+                        onClick = { if (isLiveOrRec) showExitConfirmDialog = true else onExit() },
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Text("< VOLVER", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text("EVENTOS / NOTICIAS", color = MegYellow, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    IconButton(
+                        onClick = { showOptionsDialog = true },
+                        modifier = Modifier.size(34.dp).background(MegElevated, RoundedCornerShape(10.dp)).border(1.dp, MegYellow, RoundedCornerShape(10.dp))
+                    ) {
+                        Icon(Icons.Default.MoreHoriz, contentDescription = "Opciones", tint = MegYellow)
+                    }
+                }
+
+                // Selector de estilo visual TV
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    NewsTheme.entries.forEach { t ->
+                        FilterChip(
+                            selected = config.theme == t,
+                            onClick = { onConfigChange(config.copy(theme = t)) },
+                            label = { Text(t.displayName, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                // Pestañas de control
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("Zócalo", "Cola", "Orador", "Ticker").forEachIndexed { idx, label ->
+                        val selected = controlTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) MegYellow else MegSurface)
+                                .border(1.dp, if (selected) MegYellow else MegBorder, RoundedCornerShape(8.dp))
+                                .clickable { controlTab = idx }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, color = if (selected) MegBlack else MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(MegSurface, RoundedCornerShape(12.dp))
+                        .border(1.dp, MegBorder, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when (controlTab) {
+                        0 -> item {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Mostrar zócalo principal", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Switch(
+                                    checked = liveState.showLowerThird,
+                                    onCheckedChange = { liveState = latestLive.copy(showLowerThird = it) }
+                                )
+                            }
+                            OutlinedTextField(
+                                value = liveState.headline,
+                                onValueChange = { liveState = latestLive.copy(headline = it) },
+                                label = { Text("Titular") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = liveState.subheadline,
+                                onValueChange = { liveState = latestLive.copy(subheadline = it) },
+                                label = { Text("Subtítulo / Bajada") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    if (liveState.headline.isNotBlank()) {
+                                        val entry = NewsHeadline(
+                                            id = UUID.randomUUID().toString(),
+                                            title = liveState.headline.trim(),
+                                            subtitle = liveState.subheadline.trim()
+                                        )
+                                        onConfigChange(config.copy(headlines = listOf(entry) + config.headlines))
+                                        noticeText = "Titular guardado en la cola"
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MegBlue, contentColor = MegBlack),
+                                modifier = Modifier.fillMaxWidth().height(36.dp)
+                            ) { Text("Guardar en cola de titulares", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        }
+
+                        1 -> items(config.headlines, key = { it.id }) { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MegBlack, RoundedCornerShape(8.dp))
+                                    .border(1.dp, MegBorder, RoundedCornerShape(8.dp))
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.title, color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (item.subtitle.isNotBlank()) {
+                                        Text(item.subtitle, color = MegMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        liveState = latestLive.copy(headline = item.title, subheadline = item.subtitle, showLowerThird = true)
+                                        noticeText = "Titular al aire"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MegYellow, contentColor = MegBlack)
+                                ) { Text("Al aire", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                                IconButton(
+                                    onClick = {
+                                        onConfigChange(config.copy(headlines = config.headlines.filterNot { it.id == item.id }))
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Borrar", tint = MegRed, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        2 -> item {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Mostrar placa de orador", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Switch(
+                                    checked = liveState.showSpeakerCard,
+                                    onCheckedChange = { liveState = latestLive.copy(showSpeakerCard = it) }
+                                )
+                            }
+                            OutlinedTextField(
+                                value = liveState.speakerName,
+                                onValueChange = { liveState = latestLive.copy(speakerName = it) },
+                                label = { Text("Nombre del invitado / orador") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = liveState.speakerRole,
+                                onValueChange = { liveState = latestLive.copy(speakerRole = it) },
+                                label = { Text("Cargo / Rol") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        else -> item {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Marquesina deslizante (ticker)", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Switch(
+                                    checked = liveState.showTicker,
+                                    onCheckedChange = { liveState = latestLive.copy(showTicker = it) }
+                                )
+                            }
+                            OutlinedTextField(
+                                value = liveState.tickerText,
+                                onValueChange = { liveState = latestLive.copy(tickerText = it) },
+                                label = { Text("Texto continuo en la base") },
+                                maxLines = 3,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Barra inferior fija
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .background(MegSurface)
+                    .border(1.dp, MegBorder)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    IconButton(
+                        onClick = {
+                            if (!isLiveOrRec) {
+                                runCatching {
+                                    ContextCompat.startForegroundService(context, Intent(context, BroadcastForegroundService::class.java))
+                                }
+                                val endpoint = if (config.destination == StreamDestination.SOLO_GRABAR || config.rtmpUrl.isBlank()) null
+                                else "${config.rtmpUrl.trimEnd('/')}/$rtmpKey"
+                                val outFile = if (config.destination == StreamDestination.SOLO_GRABAR || config.recordWhileStreaming) {
+                                    File(context.filesDir, "videos/megcam_evento_${System.currentTimeMillis()}.mp4")
+                                } else null
+                                isLiveOrRec = streamController.startLiveOrRecord(endpoint, outFile != null, outFile)
+                            } else {
+                                val (file, dur) = streamController.stopAll()
+                                isLiveOrRec = false
+                                if (file != null && file.exists()) {
+                                    onMediaSaved(
+                                        RecordedMedia(
+                                            id = UUID.randomUUID().toString(),
+                                            title = liveState.headline.ifBlank { config.channelName },
+                                            sportName = "Eventos / Noticias",
+                                            path = file.absolutePath,
+                                            isHighlight = false,
+                                            durationMs = dur,
+                                            sizeBytes = file.length(),
+                                            createdAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(36.dp).background(MegRed, CircleShape).border(2.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    ) {
+                        if (isLiveOrRec) Icon(Icons.Default.Stop, contentDescription = "Detener", tint = MegWhite, modifier = Modifier.size(18.dp))
+                    }
+                    Column {
+                        Text(if (isLiveOrRec) "EN VIVO / GRABANDO" else "Comienzo", color = if (isLiveOrRec) MegGreen else MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(status.label + (statusDetail?.let { " · $it" } ?: ""), color = MegMuted, fontSize = 10.sp)
+                    }
+                }
+
+                if (activePause != null) {
+                    Button(
+                        onClick = {
+                            adLoopActive = false
+                            applyPauseSelection(null)
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite)
+                    ) { Text("Detener tanda", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                } else {
+                    Text(
+                        "${config.channelName} · ${config.destination.displayName}",
+                        color = MegMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(if (batteryPct >= 0) "$batteryPct%" else "", color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (noticeText != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .background(Color.Black.copy(alpha = 0.9f), RoundedCornerShape(8.dp))
+                    .border(1.dp, MegYellow, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(noticeText!!, color = MegYellow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+
+    if (showOptionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showOptionsDialog = false },
+            containerColor = MegSurface,
+            title = { Text("Estudio Eventos / Noticias (⋯)", color = MegYellow, fontWeight = FontWeight.Bold) },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Text("CANAL Y EMISIÓN", color = MegWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        OutlinedTextField(
+                            value = config.channelName,
+                            onValueChange = { onConfigChange(config.copy(channelName = it)) },
+                            label = { Text("Nombre del canal / evento") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = config.locationTag,
+                            onValueChange = { onConfigChange(config.copy(locationTag = it)) },
+                            label = { Text("Ubicación (opcional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = { channelLogoPicker.launch(arrayOf("image/*")) }) {
+                                Text("Logo canal (PNG/JPG)", color = MegBlue, fontSize = 11.sp)
+                            }
+                            if (config.channelLogoUri != null) {
+                                TextButton(onClick = { onConfigChange(config.copy(channelLogoUri = null)) }) {
+                                    Text("Quitar", color = MegRed, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = MegBorder)
+                        Text("DESTINO RTMP", color = MegWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StreamDestination.entries.forEach { d ->
+                                FilterChip(
+                                    selected = config.destination == d,
+                                    onClick = { onConfigChange(config.copy(destination = d, rtmpUrl = d.defaultRtmpUrl)) },
+                                    label = { Text(d.displayName, fontSize = 10.sp) }
+                                )
+                            }
+                        }
+                        if (config.destination != StreamDestination.SOLO_GRABAR) {
+                            OutlinedTextField(
+                                value = config.rtmpUrl,
+                                onValueChange = { onConfigChange(config.copy(rtmpUrl = it)) },
+                                label = { Text("URL RTMP") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = rtmpKey,
+                                onValueChange = onRtmpKeyChange,
+                                label = { Text("Clave RTMP (cifrada)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = MegBorder)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("PATROCINADORES (${config.sponsorUris.size}/6)", color = MegWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            OutlinedButton(
+                                onClick = { sponsorMediaPicker.launch(arrayOf("image/*", "video/*")) },
+                                enabled = config.sponsorUris.size < 6,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) { Text("Añadir", color = MegBlue, fontSize = 11.sp) }
+                        }
+                        config.sponsorUris.forEachIndexed { idx, uri ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(shortUriLabel(uri), color = MegMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                IconButton(
+                                    onClick = { onConfigChange(config.copy(sponsorUris = config.sponsorUris.filterIndexed { i, _ -> i != idx })) },
+                                    modifier = Modifier.size(26.dp)
+                                ) { Icon(Icons.Default.Delete, contentDescription = "Quitar", tint = MegRed, modifier = Modifier.size(16.dp)) }
+                            }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = MegBorder)
+                        val loadedAds = config.pauseScreens.filter { !it.imageUri.isNullOrBlank() }
+                        if (loadedAds.size > 1) {
+                            Button(
+                                onClick = {
+                                    if (adLoopActive) adLoopActive = false
+                                    else {
+                                        adLoopActive = true
+                                        if (liveState.activePauseScreenId == null) applyPauseSelection(loadedAds.first().id)
+                                    }
+                                    showOptionsDialog = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = if (adLoopActive) MegRed else MegYellow, contentColor = if (adLoopActive) MegWhite else MegBlack)
+                            ) { Text(if (adLoopActive) "Detener tanda automática" else "Reproducir todas en loop automático", fontWeight = FontWeight.Bold) }
+                        }
+                        Button(
+                            onClick = {
+                                adLoopActive = false
+                                applyPauseSelection(null)
+                                showOptionsDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = MegGreen, contentColor = MegBlack)
+                        ) { Text("VOLVER EN VIVO (quitar tanda)", fontWeight = FontWeight.Bold) }
+                    }
+
+                    items(config.pauseScreens, key = { it.id }) { pause ->
+                        val isActive = liveState.activePauseScreenId == pause.id
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isActive) MegElevated else MegBlack, RoundedCornerShape(8.dp))
+                                .border(1.dp, if (isActive) MegRed else MegBorder, RoundedCornerShape(8.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(pause.title, color = MegWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(shortUriLabel(pause.imageUri, pause.isVideo), color = MegMuted, fontSize = 10.sp)
+                                }
+                                Button(
+                                    onClick = {
+                                        if (isActive) { adLoopActive = false; applyPauseSelection(null) }
+                                        else applyPauseSelection(pause.id)
+                                        showOptionsDialog = false
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = if (isActive) MegRed else MegYellow, contentColor = if (isActive) MegWhite else MegBlack)
+                                ) { Text(if (isActive) "Quitar" else "Mostrar", fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        pendingPauseUploadId = pause.id
+                                        pauseMediaPicker.launch(arrayOf("image/*", "video/*"))
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) { Text("Añadir imagen / video", color = MegBlue, fontSize = 10.sp) }
+                                if (pause.imageUri != null) {
+                                    TextButton(
+                                        onClick = {
+                                            val updated = config.pauseScreens.map {
+                                                if (it.id == pause.id) it.copy(imageUri = null, isVideo = false) else it
+                                            }
+                                            onConfigChange(config.copy(pauseScreens = updated))
+                                        }
+                                    ) { Text("Quitar archivo", color = MegRed, fontSize = 10.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showOptionsDialog = false }) { Text("Cerrar", color = MegYellow) }
             }
         )
     }

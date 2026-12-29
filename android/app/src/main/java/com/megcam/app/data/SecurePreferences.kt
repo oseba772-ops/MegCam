@@ -10,17 +10,32 @@ import kotlinx.serialization.json.Json
 class SecurePreferences(context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private val encryptedPrefs: SharedPreferences = run {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "megcam_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+    private val encryptedPrefs: SharedPreferences = createSafePrefs(context.applicationContext)
+
+    private fun createSafePrefs(context: Context): SharedPreferences {
+        fun buildEncrypted(): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+        return try {
+            buildEncrypted()
+        } catch (_: Exception) {
+            // Recuperación si el Keystore quedó corrupto tras restaurar backup o actualización de Android
+            runCatching { context.deleteSharedPreferences(PREFS_NAME) }
+            try {
+                buildEncrypted()
+            } catch (_: Exception) {
+                context.getSharedPreferences(FALLBACK_PREFS_NAME, Context.MODE_PRIVATE)
+            }
+        }
     }
 
     // La clave RTMP se guarda cifrada y nunca se escribe en logs.
@@ -43,6 +58,15 @@ class SecurePreferences(context: Context) {
         return runCatching { json.decodeFromString<MatchConfig>(raw) }.getOrDefault(MatchConfig())
     }
 
+    fun saveNewsConfig(config: NewsConfig) {
+        encryptedPrefs.edit().putString(KEY_NEWS_CONFIG, json.encodeToString(config)).apply()
+    }
+
+    fun loadNewsConfig(): NewsConfig {
+        val raw = encryptedPrefs.getString(KEY_NEWS_CONFIG, null) ?: return NewsConfig()
+        return runCatching { json.decodeFromString<NewsConfig>(raw) }.getOrDefault(NewsConfig())
+    }
+
     fun saveRecordings(list: List<RecordedMedia>) {
         encryptedPrefs.edit().putString(KEY_RECORDINGS, json.encodeToString(list)).apply()
     }
@@ -53,8 +77,12 @@ class SecurePreferences(context: Context) {
     }
 
     companion object {
+        private const val PREFS_NAME = "megcam_secure_prefs"
+        private const val FALLBACK_PREFS_NAME = "megcam_fallback_prefs"
         private const val KEY_RTMP_SECRET = "rtmp_stream_key_cipher"
         private const val KEY_MATCH_CONFIG = "match_config_json"
+        private const val KEY_NEWS_CONFIG = "news_config_json"
         private const val KEY_RECORDINGS = "recorded_media_list"
     }
 }
+

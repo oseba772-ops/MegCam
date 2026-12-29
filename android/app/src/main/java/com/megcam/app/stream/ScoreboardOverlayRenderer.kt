@@ -61,7 +61,7 @@ class ScoreboardOverlayRenderer(private val context: Context) {
             val pause = config.pauseScreens.firstOrNull { it.id == activeId }
             canvas.drawColor(Color.BLACK)
             val mediaBmp = pause?.imageUri?.let { uriStr ->
-                loadMediaBitmap(uriStr, pause.isVideo)
+                loadMediaBitmap(uriStr, pause.isVideo, maxDim = 1920)
             }
             if (mediaBmp != null) {
                 drawSmoothCover(canvas, mediaBmp, 0f, 0f, width.toFloat(), height.toFloat(), paint)
@@ -203,7 +203,7 @@ class ScoreboardOverlayRenderer(private val context: Context) {
         val homeX = clkX + clockW
         paint.color = safeColor(config.home.colorHex, "#58A6D8")
         canvas.drawRect(homeX, y + h - 7f, homeX + teamW, y + h, paint)
-        val homeCrest = config.home.crestUri?.let { loadMediaBitmap(it, false) }
+        val homeCrest = config.home.crestUri?.let { loadMediaBitmap(it, false, maxDim = 512) }
         if (homeCrest != null) {
             paint.color = Color.argb(30, 255, 255, 255)
             canvas.drawRoundRect(RectF(homeX + 10f, y + 8f, homeX + 10f + crestSize, y + 8f + crestSize - 4f), 8f, 8f, paint)
@@ -229,7 +229,7 @@ class ScoreboardOverlayRenderer(private val context: Context) {
         val awayX = scX + scoreW
         paint.color = safeColor(config.away.colorHex, "#DB3D36")
         canvas.drawRect(awayX, y + h - 7f, awayX + teamW, y + h, paint)
-        val awayCrest = config.away.crestUri?.let { loadMediaBitmap(it, false) }
+        val awayCrest = config.away.crestUri?.let { loadMediaBitmap(it, false, maxDim = 512) }
         val awayLabel = config.away.shortName.ifBlank { config.away.name.take(4) }.take(8).uppercase()
         paint.color = Color.WHITE
         paint.textAlign = Paint.Align.LEFT
@@ -346,7 +346,7 @@ class ScoreboardOverlayRenderer(private val context: Context) {
     private fun drawSponsorCorner(canvas: Canvas, config: MatchConfig, index: Int, paint: Paint) {
         if (config.sponsorUris.isEmpty()) return
         val uri = config.sponsorUris[index % config.sponsorUris.size]
-        val logo = loadMediaBitmap(uri, false) ?: return
+        val logo = loadMediaBitmap(uri, false, maxDim = 512) ?: return
         val dst = RectF(26f, height - 118f, 226f, height - 18f)
         drawSmoothContained(canvas, logo, dst, paint)
     }
@@ -379,12 +379,53 @@ class ScoreboardOverlayRenderer(private val context: Context) {
         return minSize
     }
 
-    private fun loadMediaBitmap(uriString: String, isVideo: Boolean): Bitmap? {
-        bitmapCache[uriString]?.let { return it }
+    private fun calculateInSampleSize(srcW: Int, srcH: Int, maxDim: Int): Int {
+        var sample = 1
+        val largest = maxOf(srcW, srcH)
+        while (largest / sample > maxDim) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private fun decodeDownsampledFile(path: String, maxDim: Int): Bitmap? {
+        val file = File(path)
+        if (!file.exists()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeFile(path, opts)
+    }
+
+    private fun decodeDownsampledUri(uri: Uri, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        }
+    }
+
+    private fun loadMediaBitmap(uriString: String, isVideo: Boolean, maxDim: Int = 1024): Bitmap? {
+        val cacheKey = "${uriString}@$maxDim"
+        bitmapCache[cacheKey]?.let { if (!it.isRecycled) return it }
         val decoded = if (isVideo) {
             runCatching {
                 val retriever = MediaMetadataRetriever()
                 if (uriString.startsWith("/")) {
+                    if (!File(uriString).exists()) return null
                     retriever.setDataSource(uriString)
                 } else {
                     retriever.setDataSource(context, Uri.parse(uriString))
@@ -395,24 +436,16 @@ class ScoreboardOverlayRenderer(private val context: Context) {
             }.getOrNull()
         } else {
             runCatching {
-                val opts = BitmapFactory.Options().apply {
-                    inScaled = false
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                if (uriString.startsWith("/")) {
-                    BitmapFactory.decodeFile(uriString, opts)
-                } else if (uriString.startsWith("file://")) {
-                    BitmapFactory.decodeFile(File(Uri.parse(uriString).path ?: "").absolutePath, opts)
-                } else {
-                    context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
-                        BitmapFactory.decodeStream(it, null, opts)
-                    }
+                when {
+                    uriString.startsWith("/") -> decodeDownsampledFile(uriString, maxDim)
+                    uriString.startsWith("file://") -> decodeDownsampledFile(File(Uri.parse(uriString).path ?: "").absolutePath, maxDim)
+                    else -> decodeDownsampledUri(Uri.parse(uriString), maxDim)
                 }
             }.getOrNull()
         }
         // Nunca cachear null: permite reintentar cuando el archivo/permiso esté disponible
         if (decoded != null) {
-            bitmapCache[uriString] = decoded
+            bitmapCache[cacheKey] = decoded
         }
         return decoded
     }

@@ -123,3 +123,61 @@ data class RecordedMedia(
     val sizeBytes: Long,
     val createdAt: Long
 )
+
+@Serializable
+enum class NewsTheme(
+    val displayName: String,
+    val primaryHex: String,
+    val accentHex: String,
+    val badgeLabel: String
+) {
+    NOTICIERO("Noticiero", "#DB3D36", "#FFD738", "NOTICIAS"),
+    CORPORATIVO("Corporativo", "#58A6D8", "#FFD738", "EVENTO"),
+    URGENTE("Urgente", "#DB3D36", "#FFFFFF", "URGENTE"),
+    ENTREVISTA("Entrevista", "#6AAC6F", "#FFD738", "EN VIVO")
+}
+
+@Serializable
+data class NewsHeadline(
+    val id: String,
+    val title: String,
+    val subtitle: String = ""
+)
+
+@Serializable
+data class NewsConfig(
+    val theme: NewsTheme = NewsTheme.NOTICIERO,
+    val destination: StreamDestination = StreamDestination.SOLO_GRABAR,
+    val rtmpUrl: String = "",
+    val recordWhileStreaming: Boolean = true,
+    val muteMicOnAdBreak: Boolean = true,
+    val channelName: String = "MEG NOTICIAS",
+    val locationTag: String = "BUENOS AIRES",
+    val channelLogoUri: String? = null,
+    val sponsorUris: List<String> = emptyList(),
+    val headlines: List<NewsHeadline> = listOf(
+        NewsHeadline("h1", "COBERTURA ESPECIAL EN VIVO", "Seguimos minuto a minuto las últimas novedades"),
+        NewsHeadline("h2", "CONFERENCIA DE PRENSA", "Transmisión oficial desde el salón principal")
+    ),
+    val pauseScreens: List<PauseScreenConfig> = listOf(
+        PauseScreenConfig(1, "TANDA PUBLICITARIA", "Volvemos en instantes", isAdBreak = true),
+        PauseScreenConfig(2, "PAUSA", "En breve retomamos la transmisión", isAdBreak = true),
+        PauseScreenConfig(3, "INICIO PRÓXIMO", "Preparando el evento en vivo", isAdBreak = false),
+        PauseScreenConfig(4, "FINAL DEL EVENTO", "Gracias por acompañarnos", isAdBreak = false)
+    )
+)
+
+@Serializable
+data class NewsLiveState(
+    val headline: String = "COBERTURA ESPECIAL EN VIVO",
+    val subheadline: String = "Seguimos minuto a minuto las últimas novedades",
+    val showLowerThird: Boolean = true,
+    val speakerName: String = "",
+    val speakerRole: String = "",
+    val showSpeakerCard: Boolean = false,
+    val tickerText: String = "BIENVENIDOS A LA TRANSMISIÓN EN VIVO  •  SEGUÍ TODAS LAS NOVEDADES MINUTO A MINUTO  •  ",
+    val showTicker: Boolean = true,
+    val breakingActive: Boolean = false,
+    val activePauseScreenId: Int? = null
+)
+

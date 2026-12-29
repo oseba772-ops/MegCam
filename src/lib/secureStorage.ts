@@ -1,6 +1,7 @@
-import { DEFAULT_MATCH_CONFIG, MatchConfig, RecordedItem } from '../types/megcam';
+import { DEFAULT_MATCH_CONFIG, DEFAULT_NEWS_CONFIG, MatchConfig, NewsConfig, RecordedItem } from '../types/megcam';
 
 const CONFIG_KEY = 'megcam_match_config_v1';
+const NEWS_CONFIG_KEY = 'megcam_news_config_v1';
 const CRYPTO_KEY_STORAGE = 'megcam_aes_jwk_v1';
 const RTMP_CIPHER_STORAGE = 'megcam_rtmp_key_cipher_v1';
 
@@ -31,6 +32,31 @@ export function saveMatchConfig(config: MatchConfig): void {
     localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
   } catch {
     // Si localStorage alcanza límite por imágenes grandes, se mantiene en memoria.
+  }
+}
+
+export function loadNewsConfig(): NewsConfig {
+  try {
+    const raw = localStorage.getItem(NEWS_CONFIG_KEY);
+    if (!raw) return DEFAULT_NEWS_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<NewsConfig>;
+    return {
+      ...DEFAULT_NEWS_CONFIG,
+      ...parsed,
+      pauseScreens: parsed.pauseScreens?.length === 4 ? parsed.pauseScreens : DEFAULT_NEWS_CONFIG.pauseScreens,
+      sponsors: Array.isArray(parsed.sponsors) ? parsed.sponsors.slice(0, 6) : [],
+      savedHeadlines: Array.isArray(parsed.savedHeadlines) ? parsed.savedHeadlines : DEFAULT_NEWS_CONFIG.savedHeadlines,
+    };
+  } catch {
+    return DEFAULT_NEWS_CONFIG;
+  }
+}
+
+export function saveNewsConfig(config: NewsConfig): void {
+  try {
+    localStorage.setItem(NEWS_CONFIG_KEY, JSON.stringify(config));
+  } catch {
+    // Mantener en memoria si excede cuota de localStorage.
   }
 }
 
