@@ -185,6 +185,11 @@ class MegCamStreamController(
         activeHeight = h
         val baseRotation = getBaseLandscapeRotation()
 
+        runCatching {
+            cam.glInterface.setEncoderSize(w, h)
+            cam.glInterface.setRotation(getGlRotation())
+        }
+
         val started = runCatching {
             cam.startPreview(currentFacing, w, h, baseRotation)
             true
@@ -338,10 +343,13 @@ class MegCamStreamController(
         runCatching {
             val range = cam.zoomRange
             if (range != null) {
-                currentZoomRange = range.lower to range.upper
-                val normalized = ((lastZoomLevel - 1f) / 3f).coerceIn(0f, 1f)
-                val target = range.lower + normalized * (range.upper - range.lower)
-                cam.setZoom(target.coerceIn(range.lower, range.upper))
+                // En Android 11+ range.lower suele ser 0.5x/0.6x (ultra gran angular que hace ver la imagen ancha/deformada).
+                // Forzamos 1.0f como mínimo real para usar el lente principal en proporción natural.
+                val minNormal = maxOf(range.lower, 1f)
+                val maxNormal = range.upper.coerceAtLeast(minNormal)
+                currentZoomRange = minNormal to maxNormal
+                val target = lastZoomLevel.coerceIn(minNormal, maxNormal)
+                cam.setZoom(target)
             }
         }
     }

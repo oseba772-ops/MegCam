@@ -532,6 +532,23 @@ export function CleanFeedScreen({ onExit }: CleanFeedScreenProps) {
                     {copiedSrt ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                     {copiedSrt ? 'URL copiada' : 'Copiar URL SRT'}
                   </button>
+                  <button
+                    onClick={() => copyText(srtPort.trim() || '7000', () => {})}
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-[#58A6D8] bg-black px-4 text-xs font-bold text-[#58A6D8] hover:bg-[#58A6D8]/10 whitespace-nowrap"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copiar puerto ({srtPort.trim() || '7000'})
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-[#58A6D8]/40 bg-black/70 p-4 text-xs leading-relaxed text-[#D1D5DB]">
+                  <p className="font-bold text-[#58A6D8]">Qué cargar en vMix para recibir la señal:</p>
+                  <p className="mt-1">
+                    1) <span className="text-white font-semibold">Add Input → Stream / SRT</span> · 2) Stream Type: <span className="text-white font-semibold">SRT (Listener)</span> · 3) Port: <span className="font-mono text-[#FFD738]">{srtPort.trim() || '7000'}</span> · 4) Latency: <span className="font-mono text-[#FFD738]">{srtLatencyMs} ms</span>.
+                  </p>
+                  <p className="mt-1 text-[#9CA3AF]">
+                    En datos 4G/5G las operadoras bloquean puertos entrantes al celular, por eso vMix siempre debe ser <span className="text-white">Listener</span> (y si la PC del estudio no tiene el puerto UDP abierto en el router, usen <span className="text-white">Tailscale</span> o <span className="text-white">ZeroTier</span> gratis).
+                  </p>
                 </div>
               </div>
             )}

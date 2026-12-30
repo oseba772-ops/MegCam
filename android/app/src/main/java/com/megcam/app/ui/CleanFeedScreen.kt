@@ -2,14 +2,23 @@ package com.megcam.app.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.view.SurfaceHolder
+import android.view.View
+import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -19,6 +28,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -51,13 +62,16 @@ import com.megcam.app.ui.theme.*
 import com.pedro.encoder.utils.gl.AspectRatioMode
 import com.pedro.library.view.OpenGlView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 private fun buildVmixCallUrl(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
     if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
-    return "https://www.vmixcall.com/call.aspx?k=$trimmed"
+    return "https://www.vmixcall.com/call.aspx?k=${Uri.encode(trimmed)}"
 }
 
 private fun buildZoomUrl(raw: String): String {
@@ -66,6 +80,64 @@ private fun buildZoomUrl(raw: String): String {
     if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("zoommtg://")) return trimmed
     val digits = trimmed.replace(Regex("[^0-9]"), "")
     return if (digits.isNotEmpty()) "https://zoom.us/j/$digits" else "https://zoom.us/join"
+}
+
+private fun buildShareableSrtUrl(config: CleanFeedConfig, passphrase: String): String {
+    val host = config.srtHost.trim()
+        .removePrefix("srt://")
+        .substringBefore("/")
+        .substringBefore("?")
+        .ifEmpty { "IP_DEL_ESTUDIO_VMIX" }
+    val port = config.srtPort.coerceIn(1, 65535)
+    val latencyUs = config.srtLatencyMs.coerceIn(120, 4000) * 1000
+    val params = mutableListOf("mode=caller", "latency=$latencyUs")
+    if (config.srtStreamId.isNotBlank()) {
+        params.add("streamid=${Uri.encode(config.srtStreamId.trim())}")
+    }
+    if (passphrase.trim().length >= 10) {
+        params.add("passphrase=${Uri.encode(passphrase.trim())}")
+    }
+    return "srt://$host:$port?${params.joinToString("&")}"
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+}
+
+private fun getLocalWifiIpAddress(context: Context): String? {
+    return runCatching {
+        val interfaces = NetworkInterface.getNetworkInterfaces()
+        for (intf in interfaces) {
+            if (!intf.isUp || intf.isLoopback) continue
+            for (addr in intf.inetAddresses) {
+                if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                    val ip = addr.hostAddress ?: continue
+                    if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                        return@runCatching ip
+                    }
+                }
+            }
+        }
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        val ipInt = wm?.connectionInfo?.ipAddress ?: 0
+        if (ipInt != 0) {
+            "${ipInt and 0xff}.${ipInt shr 8 and 0xff}.${ipInt shr 16 and 0xff}.${ipInt shr 24 and 0xff}"
+        } else null
+    }.getOrNull()
+}
+
+private fun buildChromeLikeUserAgent(defaultUa: String, desktopMode: Boolean): String {
+    if (desktopMode) {
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    }
+    // Elimina "; wv" y "Version/X.X " para que vMix Call trate al WebView igual que Chrome para Android (WebRTC nativo)
+    return defaultUa
+        .replace("; wv", "")
+        .replace(Regex("Version/\\d+\\.\\d+\\s+"), "")
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -79,6 +151,7 @@ fun CleanFeedScreen(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val scope = rememberCoroutineScope()
 
     var status by remember { mutableStateOf(ConnectionStatus.IDLE) }
     var statusDetail by remember { mutableStateOf<String?>(null) }
@@ -89,10 +162,19 @@ fun CleanFeedScreen(
     var isRecording by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var activeVmixUrl by remember { mutableStateOf("") }
+    var vmixDesktopUa by remember { mutableStateOf(false) }
+    var vmixCallSessionKey by remember { mutableIntStateOf(0) }
+    var vmixLoadingPct by remember { mutableIntStateOf(0) }
+    var vmixErrorMsg by remember { mutableStateOf<String?>(null) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var passDraft by remember { mutableStateOf(srtPassphrase) }
     var portDraft by remember { mutableStateOf(config.srtPort.toString()) }
     var noticeText by remember { mutableStateOf<String?>(null) }
+
+    val phoneIp = remember { getLocalWifiIpAddress(context) }
+    val srtShareUrl = remember(config.srtHost, config.srtPort, config.srtLatencyMs, config.srtStreamId, passDraft) {
+        buildShareableSrtUrl(config, passDraft)
+    }
 
     var hasPermissions by remember {
         mutableStateOf(
@@ -155,36 +237,208 @@ fun CleanFeedScreen(
 
     val isLandscapeReady = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    // Pantalla embebida de vMix Call a pantalla completa (con User-Agent de escritorio para mejor calidad)
+    // Pantalla embebida de vMix Call dentro de MegCam (mismo motor WebRTC/cookies/audio que Chrome para Android)
     if (activeVmixUrl.isNotEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.cacheMode = WebSettings.LOAD_DEFAULT
-                        // Forzar User-Agent de escritorio para evitar el límite móvil de 360p/480p en vMix Call
-                        settings.userAgentString =
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-                        webViewClient = WebViewClient()
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onPermissionRequest(request: PermissionRequest) {
-                                request.grant(request.resources)
-                            }
-                        }
-                        loadUrl(activeVmixUrl)
+        val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+        val webViewHolder = remember { mutableStateOf<WebView?>(null) }
+
+        DisposableEffect(activeVmixUrl, vmixCallSessionKey, vmixDesktopUa) {
+            val prevMode = audioManager.mode
+            @Suppress("DEPRECATION")
+            val prevSpeaker = audioManager.isSpeakerphoneOn
+            runCatching {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = true
+            }
+            onDispose {
+                webViewHolder.value?.let { wv ->
+                    runCatching {
+                        wv.stopLoading()
+                        wv.onPause()
+                        wv.destroy()
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-            Button(
-                onClick = { activeVmixUrl = "" },
-                colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite),
-                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).height(36.dp)
+                }
+                webViewHolder.value = null
+                runCatching {
+                    audioManager.mode = prevMode
+                    @Suppress("DEPRECATION")
+                    audioManager.isSpeakerphoneOn = prevSpeaker
+                }
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            key(vmixCallSessionKey, vmixDesktopUa) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            webViewHolder.value = this
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                mediaPlaybackRequiresUserGesture = false
+                                javaScriptCanOpenWindowsAutomatically = true
+                                allowContentAccess = true
+                                allowFileAccess = true
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                setSupportMultipleWindows(false)
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                userAgentString = buildChromeLikeUserAgent(userAgentString, vmixDesktopUa)
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val target = request?.url?.toString() ?: return false
+                                    if (target.startsWith("https://") || target.startsWith("http://")) {
+                                        return false
+                                    }
+                                    return true
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    vmixLoadingPct = 100
+                                    vmixErrorMsg = null
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (request?.isForMainFrame == true) {
+                                        vmixErrorMsg = error?.description?.toString() ?: "Error de conexión en vMix Call"
+                                    }
+                                }
+                            }
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    vmixLoadingPct = newProgress
+                                }
+
+                                override fun onPermissionRequest(request: PermissionRequest) {
+                                    post {
+                                        val allowed = request.resources.filter {
+                                            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                                                it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                                                it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                        }.toTypedArray()
+                                        if (allowed.isNotEmpty()) {
+                                            request.grant(allowed)
+                                        } else {
+                                            request.deny()
+                                        }
+                                    }
+                                }
+
+                                override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                                    super.onPermissionRequestCanceled(request)
+                                }
+                            }
+
+                            vmixLoadingPct = 10
+                            vmixErrorMsg = null
+                            loadUrl(activeVmixUrl)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (vmixLoadingPct in 1..99) {
+                LinearProgressIndicator(
+                    progress = { vmixLoadingPct / 100f },
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(3.dp),
+                    color = MegYellow,
+                    trackColor = Color.Transparent
+                )
+            }
+
+            if (vmixErrorMsg != null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .background(MegSurface.copy(alpha = 0.96f), RoundedCornerShape(14.dp))
+                        .border(1.dp, MegRed, RoundedCornerShape(14.dp))
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("No se pudo conectar vMix Call", color = MegRed, fontWeight = FontWeight.Bold)
+                    Text(vmixErrorMsg!!, color = MegWhite, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                vmixErrorMsg = null
+                                vmixCallSessionKey += 1
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MegYellow, contentColor = MegBlack)
+                        ) { Text("Reintentar", fontWeight = FontWeight.Bold) }
+                        OutlinedButton(onClick = {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(activeVmixUrl))) }
+                        }) { Text("Abrir en Chrome", color = MegBlue) }
+                    }
+                }
+            }
+
+            // Barra flotante compacta para controlar vMix Call sin salir de MegCam
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Salir de llamada", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                TextButton(
+                    onClick = {
+                        vmixDesktopUa = !vmixDesktopUa
+                        vmixErrorMsg = null
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text(
+                        if (vmixDesktopUa) "Perfil: PC" else "Perfil: Chrome",
+                        color = MegBlue,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        vmixErrorMsg = null
+                        vmixCallSessionKey += 1
+                    },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Recargar", tint = MegWhite, modifier = Modifier.size(18.dp))
+                }
+                Button(
+                    onClick = {
+                        activeVmixUrl = ""
+                        vmixErrorMsg = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MegRed, contentColor = MegWhite),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("Salir", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
         return
@@ -243,10 +497,10 @@ fun CleanFeedScreen(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Izquierda: Vista previa 16:9 limpia (cero overlays)
+                    // Izquierda: Vista previa 16:9 limpia (cero overlays, lente principal 1.0x sin deformación ancha)
                     Box(
                         modifier = Modifier
-                            .weight(if (isFullscreen) 1f else 0.56f)
+                            .weight(if (isFullscreen) 1f else 0.52f)
                             .fillMaxHeight()
                             .background(Color.Black, RoundedCornerShape(if (isFullscreen) 0.dp else 12.dp))
                             .border(if (isFullscreen) 0.dp else 1.dp, if (isFullscreen) Color.Transparent else MegBorder, RoundedCornerShape(12.dp)),
@@ -269,7 +523,7 @@ fun CleanFeedScreen(
                                         })
                                     }
                                 },
-                                modifier = Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                                modifier = Modifier.aspectRatio(16f / 9f)
                             )
                         } else if (hasPermissions) {
                             Text("Fijando horizontal…", color = MegYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -369,11 +623,11 @@ fun CleanFeedScreen(
                         }
                     }
 
-                    // Derecha: Configuración SRT de máxima calidad y estabilidad
+                    // Derecha: Configuración SRT + Link / Puerto listos para copiar en vMix
                     if (!isFullscreen) {
                         Column(
                             modifier = Modifier
-                                .weight(0.44f)
+                                .weight(0.48f)
                                 .fillMaxHeight()
                                 .background(MegSurface, RoundedCornerShape(12.dp))
                                 .border(1.dp, MegBorder, RoundedCornerShape(12.dp))
@@ -386,8 +640,8 @@ fun CleanFeedScreen(
                                 OutlinedTextField(
                                     value = config.srtHost,
                                     onValueChange = { onConfigChange(config.copy(srtHost = it)) },
-                                    label = { Text("IP o dominio de vMix", fontSize = 11.sp) },
-                                    placeholder = { Text("Ej: 190.12.34.56", fontSize = 11.sp) },
+                                    label = { Text("IP o dominio de la PC con vMix", fontSize = 11.sp) },
+                                    placeholder = { Text("Ej: 192.168.1.25 o 190.xx.xx.xx", fontSize = 11.sp) },
                                     singleLine = true,
                                     modifier = Modifier.weight(1.7f)
                                 )
@@ -428,7 +682,10 @@ fun CleanFeedScreen(
 
                             // Selector de calidad / bitrate sin bajones inesperados
                             Text("CALIDAD: ${if (config.prefer1080p) "1080p" else "720p"} · ${config.bitrateKbps / 1000f} Mbps · ${config.fps} fps", color = MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 listOf(
                                     Triple("1080p HQ", true, 8500),
                                     Triple("1080p Pro", true, 12000),
@@ -444,8 +701,8 @@ fun CleanFeedScreen(
                                 }
                             }
 
-                            // Buffer de latencia SRT (recupera paquetes perdidos en 4G/5G)
-                            Text("BUFFER SRT (estabilidad): ${config.srtLatencyMs} ms", color = MegBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            // Buffer de latencia SRT
+                            Text("BUFFER SRT (estabilidad 4G/5G): ${config.srtLatencyMs} ms", color = MegBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Slider(
                                 value = config.srtLatencyMs.toFloat(),
                                 onValueChange = { onConfigChange(config.copy(srtLatencyMs = (it.toInt() / 50) * 50)) },
@@ -494,11 +751,64 @@ fun CleanFeedScreen(
                                 }
                             }
 
-                            Text(
-                                "En vMix: Add Input → Stream / SRT → Type: SRT (Listener) → Port: ${config.srtPort} → Latency: ${config.srtLatencyMs} ms. Si están en redes distintas sin puerto abierto, usen Tailscale o ZeroTier.",
-                                color = MegMuted,
-                                fontSize = 10.sp
-                            )
+                            // Tarjeta con link SRT y puerto listos para copiar y cargar en vMix
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MegBlack, RoundedCornerShape(10.dp))
+                                    .border(1.dp, MegBlue.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("DATOS PARA CARGAR EN vMix", color = MegBlue, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                Text(
+                                    "1) Add Input → Stream / SRT\n2) Stream Type: SRT (Listener)\n3) Port: ${config.srtPort}  |  Latency: ${config.srtLatencyMs} ms" +
+                                        if (passDraft.trim().length >= 10) "\n4) Passphrase: la misma que escribiste arriba" else "",
+                                    color = MegWhite,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp
+                                )
+                                Text(
+                                    srtShareUrl,
+                                    color = MegYellow,
+                                    fontSize = 9.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            copyToClipboard(context, "SRT URL", srtShareUrl)
+                                            noticeText = "Link SRT copiado"
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) { Text("Copiar link SRT", color = MegYellow, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                                    OutlinedButton(
+                                        onClick = {
+                                            copyToClipboard(context, "Puerto SRT", config.srtPort.toString())
+                                            noticeText = "Puerto ${config.srtPort} copiado"
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) { Text("Copiar puerto (${config.srtPort})", color = MegBlue, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                                }
+                                if (phoneIp != null) {
+                                    Text(
+                                        "IP Wi-Fi de este celular: $phoneIp (en datos 4G/5G el celular SIEMPRE llama a vMix; si no tienen puerto UDP abierto en el estudio, usen Tailscale o ZeroTier gratis).",
+                                        color = MegMuted,
+                                        fontSize = 9.sp,
+                                        lineHeight = 13.sp
+                                    )
+                                } else {
+                                    Text(
+                                        "En datos 4G/5G las operadoras bloquean puertos entrantes al celular, por eso vMix debe estar en SRT (Listener). Si no tienen puerto UDP abierto en el estudio, usen Tailscale o ZeroTier gratis.",
+                                        color = MegMuted,
+                                        fontSize = 9.sp,
+                                        lineHeight = 13.sp
+                                    )
+                                }
+                            }
+
                             if (noticeText != null) {
                                 Text(noticeText!!, color = MegYellow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
@@ -517,9 +827,9 @@ fun CleanFeedScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("vMix Call (sin abrir puertos + retorno de audio)", color = MegYellow, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("vMix Call integrado en MegCam", color = MegYellow, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "Pegá el enlace completo de vMix Call o solo la contraseña de 8 dígitos. MegCam abre la llamada con perfil de escritorio para evitar el recorte de calidad móvil.",
+                        "Pegá el enlace completo o la clave numérica de 8 dígitos de vMix Call. Ahora corre con motor WebRTC compatible con Chrome para Android, cookies de sesión, audio de llamada y liberación automática de cámara.",
                         color = MegMuted,
                         fontSize = 12.sp
                     )
@@ -531,6 +841,23 @@ fun CleanFeedScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !vmixDesktopUa,
+                            onClick = { vmixDesktopUa = false },
+                            label = { Text("Perfil Chrome móvil (Recomendado)", fontSize = 11.sp) }
+                        )
+                        FilterChip(
+                            selected = vmixDesktopUa,
+                            onClick = { vmixDesktopUa = true },
+                            label = { Text("Perfil Escritorio (PC)", fontSize = 11.sp) }
+                        )
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
@@ -539,7 +866,14 @@ fun CleanFeedScreen(
                                     if (!hasPermissions) {
                                         permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
                                     } else {
-                                        activeVmixUrl = url
+                                        scope.launch {
+                                            // Liberar Camera2 antes de que WebView abra WebRTC
+                                            controller.releaseCameraForWebCall()
+                                            delay(220)
+                                            vmixErrorMsg = null
+                                            vmixCallSessionKey += 1
+                                            activeVmixUrl = url
+                                        }
                                     }
                                 }
                             },
@@ -561,11 +895,11 @@ fun CleanFeedScreen(
                             enabled = config.vmixCallInput.isNotBlank(),
                             modifier = Modifier.height(46.dp)
                         ) {
-                            Text("Abrir en Chrome", color = MegBlue, fontWeight = FontWeight.Bold)
+                            Text("Respaldo Chrome", color = MegBlue, fontWeight = FontWeight.Bold)
                         }
                     }
                     Text(
-                        "Consejo: si el estudio exige máxima calidad 1080p sin bajones de WebRTC, usen la pestaña SRT (vMix).",
+                        "Tip: si al entrar la calidad se ve justa, probá cambiar entre «Perfil Chrome móvil» y «Perfil Escritorio» desde la barra superior dentro de la misma llamada.",
                         color = MegMuted,
                         fontSize = 11.sp
                     )

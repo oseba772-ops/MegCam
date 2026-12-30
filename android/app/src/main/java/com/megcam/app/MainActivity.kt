@@ -1439,7 +1439,7 @@ private fun BroadcastScreen(
                             })
                         }
                     },
-                    modifier = Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                    modifier = Modifier.aspectRatio(16f / 9f)
                 )
             } else if (hasPermissions) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2611,7 +2611,7 @@ private fun NewsBroadcastScreen(
                             })
                         }
                     },
-                    modifier = Modifier.aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                    modifier = Modifier.aspectRatio(16f / 9f)
                 )
             } else if (hasPermissions) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

@@ -127,6 +127,11 @@ class CleanFeedController(
         activeHeight = h
         val baseRot = getBaseLandscapeRotation()
 
+        runCatching {
+            cam.glInterface.setEncoderSize(w, h)
+            cam.glInterface.setRotation(getGlRotation())
+        }
+
         val started = runCatching {
             cam.startPreview(currentFacing, w, h, baseRot)
             true
@@ -195,12 +200,29 @@ class CleanFeedController(
         val cam = srtCamera2 ?: return
         runCatching {
             val range = cam.zoomRange
-            val minZ = range.lower
-            val maxZ = range.upper.coerceAtLeast(minZ)
-            currentZoomRange = minZ to maxZ
-            val normalized = ((lastZoomLevel - 1f) / 3f).coerceIn(0f, 1f)
-            cam.setZoom(minZ + (maxZ - minZ) * normalized)
+            if (range != null) {
+                // Evita que 1.0x active el lente ultra gran angular (0.5x/0.6x) en Android 11+
+                val minNormal = maxOf(range.lower, 1f)
+                val maxNormal = range.upper.coerceAtLeast(minNormal)
+                currentZoomRange = minNormal to maxNormal
+                val target = lastZoomLevel.coerceIn(minNormal, maxNormal)
+                cam.setZoom(target)
+            }
         }
+    }
+
+    /**
+     * Libera completamente Camera2 antes de abrir vMix Call en WebView para evitar
+     * conflictos de hardware ("cámara en uso").
+     */
+    fun releaseCameraForWebCall() {
+        shouldStayLive = false
+        currentSrtEndpoint = null
+        mainHandler.removeCallbacksAndMessages(null)
+        val cam = srtCamera2 ?: return
+        runCatching { if (cam.isStreaming) cam.stopStream() }
+        runCatching { if (cam.isRecording) cam.stopRecord() }
+        runCatching { if (cam.isOnPreview) cam.stopPreview() }
     }
 
     fun setAudioMuted(muted: Boolean) {
