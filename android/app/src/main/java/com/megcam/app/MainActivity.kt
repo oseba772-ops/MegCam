@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -65,7 +66,10 @@ import com.megcam.app.remote.RemoteScoreboardServer
 import com.megcam.app.service.BroadcastForegroundService
 import com.megcam.app.stream.ConnectionStatus
 import com.megcam.app.stream.MegCamStreamController
+import com.megcam.app.ui.CleanFeedScreen
 import com.megcam.app.ui.theme.*
+import com.megcam.app.update.AppUpdateInfo
+import com.megcam.app.update.AppUpdater
 import com.pedro.encoder.utils.gl.AspectRatioMode
 import com.pedro.library.view.OpenGlView
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +84,7 @@ sealed class MegCamScreen {
     data class Wizard(val step: Int = 1) : MegCamScreen()
     data object Broadcast : MegCamScreen()
     data object NewsBroadcast : MegCamScreen()
+    data object CleanFeed : MegCamScreen()
     data class Gallery(val highlightsOnly: Boolean = false) : MegCamScreen()
     data object Settings : MegCamScreen()
 }
@@ -93,6 +98,22 @@ private val TEAM_COLOR_PRESETS = listOf(
     "#1E293B",
     "#F97316",
     "#9333EA"
+)
+
+private data class VideoQualityPreset(
+    val label: String,
+    val prefer1080p: Boolean,
+    val bitrateKbps: Int,
+    val fps: Int
+)
+
+private val SPORTS_QUALITY_PRESETS = listOf(
+    VideoQualityPreset("1080p HQ (8.5M)", true, 8500, 30),
+    VideoQualityPreset("1080p Ultra (10M)", true, 10000, 30),
+    VideoQualityPreset("1080p Pro (12M)", true, 12000, 30),
+    VideoQualityPreset("1080p 60fps", true, 10000, 60),
+    VideoQualityPreset("1080p Est. (6M)", true, 6000, 30),
+    VideoQualityPreset("720p HD (4.5M)", false, 4500, 30)
 )
 
 private fun parseColorHex(hex: String, fallback: Color = MegBlue): Color =
@@ -193,12 +214,23 @@ private fun MegCamRootApp(
     onOrientationChange: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var screen by remember { mutableStateOf<MegCamScreen>(MegCamScreen.Home) }
     var config by remember { mutableStateOf(prefs.loadMatchConfig()) }
     var newsConfig by remember { mutableStateOf(prefs.loadNewsConfig()) }
+    var cleanFeedConfig by remember { mutableStateOf(prefs.loadCleanFeedConfig()) }
+    var srtPassphrase by remember { mutableStateOf(prefs.getSrtPassphrase()) }
     var rtmpKey by remember { mutableStateOf(prefs.getRtmpKey()) }
     var recordings by remember { mutableStateOf(prefs.loadRecordings()) }
     var scoreState by remember { mutableStateOf(ScoreState(timerSeconds = config.sport.defaultDurationSeconds)) }
+
+    var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var updateChecking by remember { mutableStateOf(false) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableIntStateOf(0) }
+    var updateStatusMsg by remember { mutableStateOf<String?>(null) }
+    var updateSettingsMsg by remember { mutableStateOf<String?>(null) }
 
     val updateConfig: (MatchConfig) -> Unit = { updated ->
         config = updated
@@ -210,8 +242,25 @@ private fun MegCamRootApp(
         prefs.saveNewsConfig(updated)
     }
 
+    val updateCleanFeedConfig: (CleanFeedConfig) -> Unit = { updated ->
+        cleanFeedConfig = updated
+        prefs.saveCleanFeedConfig(updated)
+    }
+
+    LaunchedEffect(Unit) {
+        val found = AppUpdater.checkForUpdate()
+        if (found != null) {
+            updateInfo = found
+            showUpdateDialog = true
+        }
+    }
+
     LaunchedEffect(screen) {
-        onOrientationChange(screen is MegCamScreen.Broadcast || screen is MegCamScreen.NewsBroadcast)
+        onOrientationChange(
+            screen is MegCamScreen.Broadcast ||
+                screen is MegCamScreen.NewsBroadcast ||
+                screen is MegCamScreen.CleanFeed
+        )
     }
 
     when (val current = screen) {
@@ -223,6 +272,7 @@ private fun MegCamRootApp(
                 screen = MegCamScreen.Wizard(1)
             },
             onOpenNews = { screen = MegCamScreen.NewsBroadcast },
+            onOpenCleanFeed = { screen = MegCamScreen.CleanFeed },
             onOpenVideos = { screen = MegCamScreen.Gallery(false) },
             onOpenHighlights = { screen = MegCamScreen.Gallery(true) },
             onOpenSettings = { screen = MegCamScreen.Settings }
@@ -281,6 +331,20 @@ private fun MegCamRootApp(
             }
         )
 
+        is MegCamScreen.CleanFeed -> CleanFeedScreen(
+            config = cleanFeedConfig,
+            srtPassphrase = srtPassphrase,
+            onConfigChange = updateCleanFeedConfig,
+            onSrtPassphraseChange = {
+                srtPassphrase = it
+                prefs.saveSrtPassphrase(it)
+            },
+            onExit = {
+                context.stopService(Intent(context, BroadcastForegroundService::class.java))
+                screen = MegCamScreen.Home
+            }
+        )
+
         is MegCamScreen.Gallery -> GalleryScreen(
             items = recordings.filter { !current.highlightsOnly || it.isHighlight },
             highlightsOnly = current.highlightsOnly,
@@ -308,6 +372,27 @@ private fun MegCamRootApp(
         is MegCamScreen.Settings -> SettingsScreen(
             config = config,
             rtmpKey = rtmpKey,
+            currentVersion = BuildConfig.VERSION_NAME,
+            updateChecking = updateChecking,
+            updateStatusText = updateSettingsMsg,
+            onCheckForUpdates = {
+                if (!updateChecking) {
+                    updateChecking = true
+                    updateSettingsMsg = "Buscando actualizaciones..."
+                    scope.launch {
+                        val found = AppUpdater.checkForUpdate()
+                        updateChecking = false
+                        if (found != null) {
+                            updateInfo = found
+                            updateStatusMsg = null
+                            updateSettingsMsg = "Disponible: v${found.versionName}"
+                            showUpdateDialog = true
+                        } else {
+                            updateSettingsMsg = "Ya tenés la última versión (${BuildConfig.VERSION_NAME})"
+                        }
+                    }
+                }
+            },
             onConfigChange = updateConfig,
             onRtmpKeySave = {
                 rtmpKey = it
@@ -320,6 +405,96 @@ private fun MegCamRootApp(
             onBack = { screen = MegCamScreen.Home }
         )
     }
+
+    val info = updateInfo
+    if (showUpdateDialog && info != null) {
+        val canInstall = AppUpdater.canInstallPackages(context)
+        AlertDialog(
+            onDismissRequest = { if (!updateDownloading) showUpdateDialog = false },
+            containerColor = MegSurface,
+            titleContentColor = MegYellow,
+            textContentColor = MegWhite,
+            title = { Text("Nueva versión disponible (v${info.versionName})", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(info.releaseNotes, color = MegWhite, fontSize = 13.sp)
+                    if (!info.signedRelease) {
+                        Text(
+                            "Aviso: esta compilación todavía no usa firma fija de producción. Si Android rechaza instalar encima, configurá los 4 Secrets de firma en GitHub.",
+                            color = MegYellow,
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (!canInstall) {
+                        Text(
+                            "Android te pedirá habilitar 'Instalar apps desconocidas' para MegCam la primera vez.",
+                            color = MegBlue,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (updateDownloading) {
+                        LinearProgressIndicator(
+                            progress = { updateProgress / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = MegYellow,
+                            trackColor = MegBorder
+                        )
+                        Text("Descargando... $updateProgress%", color = MegMuted, fontSize = 12.sp)
+                    }
+                    updateStatusMsg?.let { msg ->
+                        Text(msg, color = MegRed, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !updateDownloading,
+                    colors = ButtonDefaults.buttonColors(containerColor = MegYellow, contentColor = MegBlack),
+                    onClick = {
+                        if (!AppUpdater.canInstallPackages(context)) {
+                            AppUpdater.openInstallPermissionSettings(context)
+                            return@Button
+                        }
+                        updateDownloading = true
+                        updateProgress = 0
+                        updateStatusMsg = null
+                        scope.launch {
+                            val result = AppUpdater.downloadApk(context, info.downloadUrl) { pct ->
+                                updateProgress = pct
+                            }
+                            updateDownloading = false
+                            result.onSuccess { file ->
+                                val ok = AppUpdater.installApk(context, file)
+                                if (!ok) {
+                                    updateStatusMsg = "No se pudo abrir el instalador de Android."
+                                } else {
+                                    showUpdateDialog = false
+                                }
+                            }.onFailure { err ->
+                                updateStatusMsg = err.message ?: "Error al descargar la actualización."
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        when {
+                            updateDownloading -> "Descargando..."
+                            !canInstall -> "Dar permiso"
+                            else -> "Actualizar ahora"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                if (!updateDownloading) {
+                    TextButton(onClick = { showUpdateDialog = false }) {
+                        Text("Más tarde", color = MegMuted)
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -328,6 +503,7 @@ private fun HomeScreen(
     highlightsCount: Int,
     onNewMatch: () -> Unit,
     onOpenNews: () -> Unit,
+    onOpenCleanFeed: () -> Unit,
     onOpenVideos: () -> Unit,
     onOpenHighlights: () -> Unit,
     onOpenSettings: () -> Unit
@@ -336,6 +512,7 @@ private fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MegBlack)
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -373,6 +550,13 @@ private fun HomeScreen(
             accent = MegRed,
             icon = Icons.Default.Campaign,
             onClick = onOpenNews
+        )
+        HomeMenuCard(
+            title = "Señal limpia (vMix / Zoom)",
+            subtitle = "SRT 1080p directo a vMix, vMix Call en alta calidad y Zoom",
+            accent = MegBlue,
+            icon = Icons.Default.Cast,
+            onClick = onOpenCleanFeed
         )
         HomeMenuCard(
             title = "Videos guardados",
@@ -917,6 +1101,7 @@ private fun BroadcastScreen(
     var sponsorIndex by remember { mutableIntStateOf(0) }
     var surfaceVersion by remember { mutableIntStateOf(0) }
     var replayBannerSeconds by remember { mutableStateOf<Int?>(null) }
+    var isReplayLive by remember { mutableStateOf(false) }
     var noticeText by remember { mutableStateOf<String?>(null) }
     var showPauseDialog by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
@@ -969,8 +1154,30 @@ private fun BroadcastScreen(
             },
             onHighlightError = { msg ->
                 noticeText = msg
+            },
+            onFullRecordingReady = { file, dur ->
+                onMediaSaved(
+                    RecordedMedia(
+                        id = UUID.randomUUID().toString(),
+                        title = "${latestConfig.home.name} vs ${latestConfig.away.name}",
+                        sportName = latestConfig.sport.displayName,
+                        path = file.absolutePath,
+                        isHighlight = false,
+                        durationMs = dur,
+                        sizeBytes = file.length(),
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+                noticeText = "Video del partido guardado en Movies/MegCam"
             }
-        )
+        ).also {
+            it.setReplayBufferEnabled(true)
+            it.configureVideoQuality(
+                prefer1080p = latestConfig.prefer1080p,
+                bitrateKbps = latestConfig.videoQualityBitrateKbps,
+                fps = latestConfig.videoFps
+            )
+        }
     }
 
     val applyPauseSelection: (Int?) -> Unit = { pauseId ->
@@ -994,13 +1201,33 @@ private fun BroadcastScreen(
     }
 
     val triggerReplay: (Int) -> Unit = { sec ->
-        replayBannerSeconds = sec
-        val target = File(context.filesDir, "highlights/repeticion_${sec}s_${System.currentTimeMillis()}.mp4")
-        val started = streamController.saveHighlightClip(sec, target)
-        noticeText = if (started) {
-            "REPETICIÓN ${sec}s activada"
+        if (!isLiveOrRec) {
+            noticeText = "Tocá Comienzo para iniciar el vivo antes de pasar una repetición"
+        } else if (isReplayLive) {
+            streamController.stopLiveReplay()
+            isReplayLive = false
+            noticeText = "De vuelta en vivo"
         } else {
-            "Iniciá grabación para guardar el archivo (${sec}s)"
+            replayBannerSeconds = sec
+            val target = File(context.filesDir, "highlights/repeticion_${sec}s_${System.currentTimeMillis()}.mp4")
+            val started = streamController.triggerInstantReplay(
+                seconds = sec,
+                destinationFile = target,
+                onReplayStarted = {
+                    isReplayLive = true
+                    replayBannerSeconds = null
+                    noticeText = "REPETICIÓN ${sec}s EN VIVO"
+                },
+                onReplayFinished = {
+                    isReplayLive = false
+                    replayBannerSeconds = null
+                }
+            )
+            noticeText = if (started) {
+                "Preparando repetición ${sec}s…"
+            } else {
+                "Tocá Comienzo para iniciar el vivo (${sec}s)"
+            }
         }
     }
 
@@ -1155,6 +1382,14 @@ private fun BroadcastScreen(
         }
     }
 
+    LaunchedEffect(config.prefer1080p, config.videoQualityBitrateKbps, config.videoFps) {
+        streamController.configureVideoQuality(
+            prefer1080p = config.prefer1080p,
+            bitrateKbps = config.videoQualityBitrateKbps,
+            fps = config.videoFps
+        )
+    }
+
     LaunchedEffect(config, scoreState, sponsorIndex, replayBannerSeconds, surfaceVersion) {
         streamController.updateOverlay(config, scoreState, sponsorIndex, replayBannerSeconds)
     }
@@ -1169,8 +1404,8 @@ private fun BroadcastScreen(
             .fillMaxSize()
             .background(MegBlack)
     ) {
-        val previewW = if (isFullscreen) maxWidth else maxWidth * 0.42f
-        val previewH = if (isFullscreen) maxHeight else (previewW * 9f / 16f).coerceAtMost(maxHeight * 0.46f)
+        val previewW = if (isFullscreen) maxWidth else maxWidth * 0.44f
+        val previewH = if (isFullscreen) maxHeight else (previewW * 9f / 16f).coerceAtMost(maxHeight * 0.50f)
 
         // Superficie de cámara OpenGlView siempre montada en proporción 16:9 exacta (sin estiramiento ancho en pantallas 20:9)
         Box(
@@ -1226,8 +1461,29 @@ private fun BroadcastScreen(
                 }
             }
 
-            // Los videos de pausa ahora se renderizan dentro del propio OpenGlView (SurfaceFilterRender),
+            // Los videos de pausa y las repeticiones instantáneas se renderizan dentro de OpenGlView (SurfaceFilterRender),
             // saliendo en vivo en YouTube/RTMP y en la grabación MP4.
+            if (isReplayLive) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MegRed.copy(alpha = 0.94f))
+                        .border(1.dp, MegYellow, RoundedCornerShape(10.dp))
+                        .clickable {
+                            streamController.stopLiveReplay()
+                            isReplayLive = false
+                            noticeText = "De vuelta en vivo"
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("● REPETICIÓN EN VIVO", color = MegWhite, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("✕ VOLVER", color = MegYellow, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
 
             // Botón expandir / contraer pantalla completa en esquina superior derecha (lejos de botones del sistema)
             IconButton(
@@ -1635,6 +1891,8 @@ private fun BroadcastScreen(
                                 val (file, dur) = streamController.stopAll()
                                 isLiveOrRec = false
                                 isLocalRec = false
+                                isReplayLive = false
+                                replayBannerSeconds = null
                                 if (file != null && file.exists()) {
                                     onMediaSaved(
                                         RecordedMedia(
@@ -1712,24 +1970,40 @@ private fun BroadcastScreen(
                     }
                 }
 
-                // Repetición 5 / 10 / 15s
+                // Repetición 5 / 10 / 15s (guarda clip MP4 y lo pasa EN VIVO al instante)
                 Row(
                     modifier = Modifier
-                        .background(MegYellow, RoundedCornerShape(20.dp))
+                        .background(if (isReplayLive) MegRed else MegYellow, RoundedCornerShape(20.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("REP", color = MegBlack, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                    listOf(5, 10, 15).forEach { sec ->
+                    if (isReplayLive) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(MegBlack.copy(alpha = 0.16f))
-                                .clickable { triggerReplay(sec) }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .background(Color.Black.copy(alpha = 0.35f))
+                                .clickable {
+                                    streamController.stopLiveReplay()
+                                    isReplayLive = false
+                                    noticeText = "De vuelta en vivo"
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("${sec}s", color = MegBlack, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("● EN VIVO (Volver)", color = MegWhite, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    } else {
+                        Text("REP", color = MegBlack, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        listOf(5, 10, 15).forEach { sec ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MegBlack.copy(alpha = 0.16f))
+                                    .clickable { triggerReplay(sec) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("${sec}s", color = MegBlack, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -1789,6 +2063,47 @@ private fun BroadcastScreen(
                                     selected = config.scoreboardStyle == st,
                                     onClick = { onConfigChange(config.copy(scoreboardStyle = st)) },
                                     label = { Text(st.displayName, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = MegBorder)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "CALIDAD DE VIDEO (${if (config.prefer1080p) "1080p" else "720p"} · ${config.videoQualityBitrateKbps / 1000f} Mbps · ${config.videoFps} fps)",
+                            color = MegWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "Se aplica al iniciar el próximo vivo o grabación (16:9 horizontal fija, audio 48 kHz estéreo)",
+                            color = MegMuted,
+                            fontSize = 10.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SPORTS_QUALITY_PRESETS.forEach { p ->
+                                val selected = config.prefer1080p == p.prefer1080p &&
+                                    config.videoQualityBitrateKbps == p.bitrateKbps &&
+                                    config.videoFps == p.fps
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        onConfigChange(
+                                            config.copy(
+                                                prefer1080p = p.prefer1080p,
+                                                videoQualityBitrateKbps = p.bitrateKbps,
+                                                videoFps = p.fps
+                                            )
+                                        )
+                                        noticeText = "Calidad fijada: ${p.label}"
+                                    },
+                                    label = { Text(p.label, fontSize = 11.sp) }
                                 )
                             }
                         }
@@ -3126,6 +3441,10 @@ private fun GalleryScreen(
 private fun SettingsScreen(
     config: MatchConfig,
     rtmpKey: String,
+    currentVersion: String,
+    updateChecking: Boolean,
+    updateStatusText: String?,
+    onCheckForUpdates: () -> Unit,
     onConfigChange: (MatchConfig) -> Unit,
     onRtmpKeySave: (String) -> Unit,
     onRtmpKeyClear: () -> Unit,
@@ -3136,6 +3455,7 @@ private fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MegBlack)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -3189,5 +3509,27 @@ private fun SettingsScreen(
             )
         }
         Text("Deporte activo: ${config.sport.displayName}", color = MegMuted, fontSize = 13.sp)
+        HorizontalDivider(color = MegBorder)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MegSurface, RoundedCornerShape(12.dp))
+                .border(1.dp, MegBorder, RoundedCornerShape(12.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Actualización automática", color = MegYellow, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("Versión instalada: v$currentVersion", color = MegWhite, fontSize = 13.sp)
+            if (updateStatusText != null) {
+                Text(updateStatusText, color = MegBlue, fontSize = 12.sp)
+            }
+            Button(
+                enabled = !updateChecking,
+                onClick = onCheckForUpdates,
+                colors = ButtonDefaults.buttonColors(containerColor = MegBlue, contentColor = MegBlack)
+            ) {
+                Text(if (updateChecking) "Buscando..." else "Buscar actualizaciones", fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }

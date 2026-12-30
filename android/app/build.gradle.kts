@@ -13,8 +13,8 @@ android {
         applicationId = "com.megcam.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as? String) ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -22,9 +22,25 @@ android {
         }
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("KEYSTORE_FILE")
+        if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = true
+            isMinifyEnabled = false
+            val relConfig = signingConfigs.findByName("release")
+            if (relConfig != null) {
+                signingConfig = relConfig
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -72,8 +88,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // RootEncoder para cámara, RTMP, grabación MP4 y overlays OpenGL
+    // RootEncoder para cámara, RTMP, SRT (vMix señal limpia), grabación MP4 y overlays OpenGL
     implementation("com.github.pedroSG94.RootEncoder:library:2.4.5")
+    implementation("com.github.pedroSG94.RootEncoder:srt:2.4.5")
 
     // Persistencia cifrada para clave RTMP y configuración
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

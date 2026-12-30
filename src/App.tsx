@@ -3,6 +3,7 @@ import { HomeScreen } from './components/HomeScreen';
 import { WizardScreen } from './components/WizardScreen';
 import { BroadcastScreen } from './components/BroadcastScreen';
 import { NewsBroadcastScreen } from './components/NewsBroadcastScreen';
+import { CleanFeedScreen } from './components/CleanFeedScreen';
 import { GalleryScreen } from './components/GalleryScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { RemoteControllerScreen } from './components/RemoteControllerScreen';
@@ -24,6 +25,7 @@ type AppRoute =
   | { name: 'wizard' }
   | { name: 'broadcast' }
   | { name: 'news' }
+  | { name: 'cleanfeed' }
   | { name: 'gallery'; highlightsOnly: boolean }
   | { name: 'settings' }
   | { name: 'remote'; initialCode?: string };
@@ -108,6 +110,10 @@ export default function App() {
     );
   }
 
+  if (route.name === 'cleanfeed') {
+    return <CleanFeedScreen onExit={() => setRoute({ name: 'home' })} />;
+  }
+
   if (route.name === 'gallery') {
     return (
       <GalleryScreen
@@ -150,6 +156,7 @@ export default function App() {
       onNewMatch={() => setRoute({ name: 'wizard' })}
       onQuickResume={() => setRoute({ name: 'broadcast' })}
       onOpenNews={() => setRoute({ name: 'news' })}
+      onOpenCleanFeed={() => setRoute({ name: 'cleanfeed' })}
       onOpenVideos={() => setRoute({ name: 'gallery', highlightsOnly: false })}
       onOpenHighlights={() => setRoute({ name: 'gallery', highlightsOnly: true })}
       onOpenRemote={() => setRoute({ name: 'remote' })}

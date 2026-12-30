@@ -86,7 +86,10 @@ data class MatchConfig(
         PauseScreenConfig(4, "FINAL DEL PARTIDO", "Gracias por acompañarnos", isAdBreak = false)
     ),
     val bannerTextEnabled: Boolean = false,
-    val bannerText: String = ""
+    val bannerText: String = "",
+    val prefer1080p: Boolean = true,
+    val videoQualityBitrateKbps: Int = 8500,
+    val videoFps: Int = 30
 )
 
 @Serializable
@@ -181,3 +184,24 @@ data class NewsLiveState(
     val activePauseScreenId: Int? = null
 )
 
+@Serializable
+enum class CleanFeedTab(val displayName: String) {
+    SRT("SRT (vMix)"),
+    VMIX_CALL("vMix Call"),
+    ZOOM("Zoom")
+}
+
+@Serializable
+data class CleanFeedConfig(
+    val activeTab: CleanFeedTab = CleanFeedTab.SRT,
+    val srtHost: String = "",
+    val srtPort: Int = 7000,
+    val srtStreamId: String = "",
+    val srtLatencyMs: Int = 500,
+    val bitrateKbps: Int = 8500,
+    val fps: Int = 30,
+    val prefer1080p: Boolean = true,
+    val vmixCallInput: String = "",
+    val zoomInput: String = "",
+    val recordWhileStreaming: Boolean = false
+)

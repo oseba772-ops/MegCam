@@ -67,6 +67,21 @@ class SecurePreferences(context: Context) {
         return runCatching { json.decodeFromString<NewsConfig>(raw) }.getOrDefault(NewsConfig())
     }
 
+    fun saveCleanFeedConfig(config: CleanFeedConfig) {
+        encryptedPrefs.edit().putString(KEY_CLEAN_FEED_CONFIG, json.encodeToString(config)).apply()
+    }
+
+    fun loadCleanFeedConfig(): CleanFeedConfig {
+        val raw = encryptedPrefs.getString(KEY_CLEAN_FEED_CONFIG, null) ?: return CleanFeedConfig()
+        return runCatching { json.decodeFromString<CleanFeedConfig>(raw) }.getOrDefault(CleanFeedConfig())
+    }
+
+    fun saveSrtPassphrase(pass: String) {
+        encryptedPrefs.edit().putString(KEY_SRT_PASSPHRASE, pass.trim()).apply()
+    }
+
+    fun getSrtPassphrase(): String = encryptedPrefs.getString(KEY_SRT_PASSPHRASE, "") ?: ""
+
     fun saveRecordings(list: List<RecordedMedia>) {
         encryptedPrefs.edit().putString(KEY_RECORDINGS, json.encodeToString(list)).apply()
     }
@@ -80,8 +95,10 @@ class SecurePreferences(context: Context) {
         private const val PREFS_NAME = "megcam_secure_prefs"
         private const val FALLBACK_PREFS_NAME = "megcam_fallback_prefs"
         private const val KEY_RTMP_SECRET = "rtmp_stream_key_cipher"
+        private const val KEY_SRT_PASSPHRASE = "srt_passphrase_cipher"
         private const val KEY_MATCH_CONFIG = "match_config_json"
         private const val KEY_NEWS_CONFIG = "news_config_json"
+        private const val KEY_CLEAN_FEED_CONFIG = "clean_feed_config_json"
         private const val KEY_RECORDINGS = "recorded_media_list"
     }
 }

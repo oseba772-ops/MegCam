@@ -1,4 +1,4 @@
-import { Bolt, ChevronRight, Download, Newspaper, Radio, Settings, Smartphone, Video } from 'lucide-react';
+import { Bolt, Cast, ChevronRight, Download, Newspaper, Radio, Settings, Smartphone, Video } from 'lucide-react';
 import { MatchConfig, MEGCAM_ARENA_BACKDROP, MEGCAM_DEFAULT_LOGO } from '../types/megcam';
 import { getSportById } from '../data/sports';
 
@@ -9,6 +9,7 @@ interface HomeScreenProps {
   onNewMatch: () => void;
   onQuickResume: () => void;
   onOpenNews: () => void;
+  onOpenCleanFeed: () => void;
   onOpenVideos: () => void;
   onOpenHighlights: () => void;
   onOpenRemote: () => void;
@@ -22,6 +23,7 @@ export function HomeScreen({
   onNewMatch,
   onQuickResume,
   onOpenNews,
+  onOpenCleanFeed,
   onOpenVideos,
   onOpenHighlights,
   onOpenRemote,
@@ -101,6 +103,13 @@ export function HomeScreen({
               >
                 <Newspaper className="h-4 w-4" />
                 Eventos / Noticias
+              </button>
+              <button
+                onClick={onOpenCleanFeed}
+                className="inline-flex h-12 items-center gap-2 rounded-xl border border-[#58A6D8] bg-[#58A6D8]/15 px-5 text-sm font-bold text-white transition-colors hover:bg-[#58A6D8] hover:text-black whitespace-nowrap shrink-0"
+              >
+                <Cast className="h-4 w-4" />
+                Señal limpia (vMix)
               </button>
               <button
                 onClick={onQuickResume}

@@ -3,5 +3,6 @@
     <files-path name="videos" path="videos/" />
     <files-path name="highlights" path="highlights/" />
     <external-files-path name="ext_movies" path="Movies/" />
+    <cache-path name="updates" path="updates/" />
     <cache-path name="cache" path="." />
 </paths>

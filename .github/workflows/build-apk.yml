@@ -1,4 +1,4 @@
-name: Compilar APK de MegCam
+name: Compilar APK y Publicar Actualización
 
 on:
   push:
@@ -9,7 +9,7 @@ jobs:
   build-apk:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     defaults:
       run:
         working-directory: android
@@ -44,11 +44,60 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Generar APK Debug
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Preparar firma Release (si existe KEYSTORE_BASE64 en Secrets)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > app/megcam-release.jks
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "KEYSTORE_FILE=$(pwd)/app/megcam-release.jks" >> "$GITHUB_ENV"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Sin KEYSTORE_BASE64: compilando APK Debug."
+          fi
+
+      - name: Compilar APK con versionCode automático
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          VER_CODE="${{ github.run_number }}"
+          VER_NAME="1.0.${{ github.run_number }}"
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            gradle assembleRelease -PversionCode="$VER_CODE" -PversionName="$VER_NAME" --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk ../MegCam-latest.apk
+          else
+            gradle assembleDebug -PversionCode="$VER_CODE" -PversionName="$VER_NAME" --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk ../MegCam-latest.apk
+          fi
+          cat <<EOF > ../version.json
+          {
+            "versionCode": $VER_CODE,
+            "versionName": "$VER_NAME",
+            "downloadUrl": "https://github.com/${{ github.repository }}/releases/download/v$VER_NAME/MegCam-latest.apk",
+            "releaseNotes": "Actualización automática MegCam v$VER_NAME",
+            "signedRelease": ${{ steps.signing.outputs.signed }}
+          }
+          EOF
 
       - name: Subir APK como artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: MegCam-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: MegCam-apk
+          path: MegCam-latest.apk
+
+      - name: Publicar en GitHub Releases (para auto-actualización en la app)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: MegCam v1.0.${{ github.run_number }}
+          make_latest: "true"
+          body: |
+            Nueva versión automática de MegCam (`v1.0.${{ github.run_number }}`).
+            Si la app ya está instalada con la misma firma, se actualizará sola desde Ajustes o el aviso al abrir.
+          files: |
+            MegCam-latest.apk
+            version.json
