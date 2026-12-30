@@ -238,6 +238,10 @@ export function HomeScreen({
             </div>
           </button>
         </section>
+
+        <footer className="mt-10 border-t border-[#23262C] pt-5 text-center text-xs text-[#9CA3AF]">
+          MegCam · Creador: <span className="font-semibold text-white">Sebastián Ojeda</span>
+        </footer>
       </main>
     </div>
   );

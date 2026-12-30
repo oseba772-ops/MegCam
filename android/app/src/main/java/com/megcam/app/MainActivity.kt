@@ -579,6 +579,14 @@ private fun HomeScreen(
             icon = Icons.Default.Settings,
             onClick = onOpenSettings
         )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Creador: Sebastián Ojeda",
+            color = MegMuted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
     }
 }
 
@@ -3520,6 +3528,7 @@ private fun SettingsScreen(
         ) {
             Text("Actualización automática", color = MegYellow, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Text("Versión instalada: v$currentVersion", color = MegWhite, fontSize = 13.sp)
+            Text("Creador: Sebastián Ojeda", color = MegMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             if (updateStatusText != null) {
                 Text(updateStatusText, color = MegBlue, fontSize = 12.sp)
             }

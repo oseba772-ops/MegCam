@@ -47,6 +47,7 @@ class MegCamStreamController(
 ) : ConnectChecker {
 
     private var rtmpCamera2: RtmpCamera2? = null
+    private var attachedView: OpenGlView? = null
     private var overlayFilter: ImageObjectFilterRender? = null
     private var videoPauseFilter: SurfaceFilterRender? = null
     private var pauseMediaPlayer: MediaPlayer? = null
@@ -122,11 +123,28 @@ class MegCamStreamController(
     }
 
     fun attachPreview(openGlView: OpenGlView) {
-        if (rtmpCamera2 != null || isDisposed) return
+        if (isDisposed) return
+        val existing = rtmpCamera2
+        if (existing != null && attachedView === openGlView) return
+        if (existing != null) {
+            if (runCatching { existing.isStreaming || existing.isRecording }.getOrDefault(false)) {
+                runCatching {
+                    existing.replaceView(openGlView)
+                    attachedView = openGlView
+                    return
+                }
+            }
+            mainHandler.removeCallbacksAndMessages(null)
+            runCatching { if (existing.isOnPreview) existing.stopPreview() }
+            rtmpCamera2 = null
+            attachedView = null
+            overlayFilter = null
+        }
         runCatching {
             val camera = RtmpCamera2(openGlView, this)
             camera.streamClient.setReTries(10)
             rtmpCamera2 = camera
+            attachedView = openGlView
         }.onFailure { err ->
             onStatusChange(ConnectionStatus.ERROR, "Error iniciando cámara: ${err.javaClass.simpleName}")
         }
@@ -244,8 +262,10 @@ class MegCamStreamController(
         replayStartPendingRunnable = null
         val cam = rtmpCamera2 ?: return
         runCatching {
-            if (!cam.isStreaming && !cam.isRecording && cam.isOnPreview) {
-                cam.stopPreview()
+            if (!cam.isStreaming && !cam.isRecording) {
+                if (cam.isOnPreview) cam.stopPreview()
+                attachedView = null
+                rtmpCamera2 = null
             }
         }
     }
@@ -267,6 +287,7 @@ class MegCamStreamController(
         mainHandler.removeCallbacksAndMessages(null)
         val cam = rtmpCamera2
         rtmpCamera2 = null
+        attachedView = null
         if (cam != null) {
             runCatching { if (cam.isStreaming) cam.stopStream() }
             runCatching { if (cam.isRecording) cam.stopRecord() }

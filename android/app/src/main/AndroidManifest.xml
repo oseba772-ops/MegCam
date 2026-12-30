@@ -35,6 +35,10 @@
         android:usesCleartextTraffic="true"
         tools:targetApi="35">
 
+        <meta-data
+            android:name="com.megcam.app.CREATOR"
+            android:value="Sebastián Ojeda" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

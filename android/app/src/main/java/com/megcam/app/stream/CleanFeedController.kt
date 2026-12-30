@@ -21,6 +21,7 @@ class CleanFeedController(
 ) : ConnectChecker {
 
     private var srtCamera2: SrtCamera2? = null
+    private var attachedView: OpenGlView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var surfaceReady = false
@@ -44,11 +45,29 @@ class CleanFeedController(
         if (maxOf(activeWidth, activeHeight) >= 1920) "1080p ${activeFps}fps" else "720p ${activeFps}fps"
 
     fun attachPreview(openGlView: OpenGlView) {
-        if (srtCamera2 != null || isDisposed) return
+        if (isDisposed) return
+        val existing = srtCamera2
+        if (existing != null && attachedView === openGlView) return
+        if (existing != null) {
+            if (runCatching { existing.isStreaming || existing.isRecording }.getOrDefault(false)) {
+                runCatching {
+                    existing.replaceView(openGlView)
+                    attachedView = openGlView
+                    return
+                }
+            }
+            // La vista anterior fue destruida (ej: al volver de vMix Call o cambiar de pestaña):
+            // liberamos la cámara vieja para vincularla a la nueva superficie OpenGlView.
+            mainHandler.removeCallbacksAndMessages(null)
+            runCatching { if (existing.isOnPreview) existing.stopPreview() }
+            srtCamera2 = null
+            attachedView = null
+        }
         runCatching {
             val cam = SrtCamera2(openGlView, this)
             cam.streamClient.setReTries(15)
             srtCamera2 = cam
+            attachedView = openGlView
         }.onFailure { err ->
             onStatusChange(ConnectionStatus.ERROR, "Error iniciando SRT: ${err.javaClass.simpleName}")
         }
@@ -109,7 +128,8 @@ class CleanFeedController(
         if (isDisposed) return
         surfaceReady = true
         previewRetryAttempt = 0
-        mainHandler.postDelayed({ startPreviewSafely() }, 150L)
+        // Margen breve para que WebView/WebRTC libere el hardware de cámara antes de reabrir Camera2
+        mainHandler.postDelayed({ startPreviewSafely() }, 250L)
     }
 
     private fun startPreviewSafely() {
@@ -144,7 +164,7 @@ class CleanFeedController(
                     cam.startPreview(currentFacing)
                     true
                 }.getOrElse { err ->
-                    if (previewRetryAttempt >= 4) {
+                    if (previewRetryAttempt >= 6) {
                         onStatusChange(ConnectionStatus.ERROR, "Cámara no disponible (${err.javaClass.simpleName})")
                     }
                     false
@@ -160,7 +180,7 @@ class CleanFeedController(
                     setZoom(lastZoomLevel)
                 }
             }, 300L)
-        } else if (previewRetryAttempt < 4) {
+        } else if (previewRetryAttempt < 6) {
             previewRetryAttempt += 1
             mainHandler.postDelayed({ startPreviewSafely() }, 400L)
         }
@@ -171,8 +191,11 @@ class CleanFeedController(
         mainHandler.removeCallbacksAndMessages(null)
         val cam = srtCamera2 ?: return
         runCatching {
-            if (!cam.isStreaming && !cam.isRecording && cam.isOnPreview) {
-                cam.stopPreview()
+            if (!cam.isStreaming && !cam.isRecording) {
+                if (cam.isOnPreview) cam.stopPreview()
+                // Soltar referencia a la vista destruida para forzar re-vinculación limpia al volver
+                attachedView = null
+                srtCamera2 = null
             }
         }
     }
@@ -218,11 +241,16 @@ class CleanFeedController(
     fun releaseCameraForWebCall() {
         shouldStayLive = false
         currentSrtEndpoint = null
+        surfaceReady = false
         mainHandler.removeCallbacksAndMessages(null)
-        val cam = srtCamera2 ?: return
-        runCatching { if (cam.isStreaming) cam.stopStream() }
-        runCatching { if (cam.isRecording) cam.stopRecord() }
-        runCatching { if (cam.isOnPreview) cam.stopPreview() }
+        val cam = srtCamera2
+        srtCamera2 = null
+        attachedView = null
+        if (cam != null) {
+            runCatching { if (cam.isStreaming) cam.stopStream() }
+            runCatching { if (cam.isRecording) cam.stopRecord() }
+            runCatching { if (cam.isOnPreview) cam.stopPreview() }
+        }
     }
 
     fun setAudioMuted(muted: Boolean) {
@@ -360,6 +388,7 @@ class CleanFeedController(
         mainHandler.removeCallbacksAndMessages(null)
         val cam = srtCamera2
         srtCamera2 = null
+        attachedView = null
         if (cam != null) {
             runCatching { if (cam.isStreaming) cam.stopStream() }
             runCatching { if (cam.isRecording) cam.stopRecord() }

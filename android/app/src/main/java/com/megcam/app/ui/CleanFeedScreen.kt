@@ -255,6 +255,7 @@ fun CleanFeedScreen(
                 webViewHolder.value?.let { wv ->
                     runCatching {
                         wv.stopLoading()
+                        wv.loadUrl("about:blank")
                         wv.onPause()
                         wv.destroy()
                     }
@@ -481,7 +482,12 @@ fun CleanFeedScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (selected) MegYellow else MegSurface)
                                 .border(1.dp, if (selected) MegYellow else MegBorder, RoundedCornerShape(8.dp))
-                                .clickable { onConfigChange(config.copy(activeTab = tab)) }
+                                .clickable {
+                                    if (config.activeTab == CleanFeedTab.SRT && tab != CleanFeedTab.SRT) {
+                                        controller.releaseCameraForWebCall()
+                                    }
+                                    onConfigChange(config.copy(activeTab = tab))
+                                }
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(tab.displayName, color = if (selected) MegBlack else MegWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
